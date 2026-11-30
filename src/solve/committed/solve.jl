@@ -19,7 +19,7 @@ function dynamics!(du::AbstractVector, u::AbstractVector, p::Union{CommittedPara
 end
 
 function initialboundary(u::SA.StaticVector{8}, p::ScaledCommittedParameters)
-    SA.SVector(u[1] - p.parameters.xᶜ₀ / p.scale[1], u[6], committedcomplementarity(u[7], u[3]), u[8])
+    SA.SVector(u[1] - p.parameters.xᶜ₀ / p.scale[1], u[6], committedcomplementarity(-u[7], u[3]), u[8])
 end
 
 function initialboundary!(residual::AbstractVector, u::AbstractVector, p::Union{CommittedParameters, ScaledCommittedParameters})
@@ -31,13 +31,13 @@ function terminalboundary(u::SA.StaticVector{8}, p::ScaledCommittedParameters)
     model = p.parameters.model
     scale = p.scale
     physical = u .* scale
-    a, taxmultiplier, investmentmultiplier = committedterminal(physical, p.parameters)
+    a, issuancemultiplier, investmentmultiplier = committedterminal(physical, p.parameters)
     taxscale = model.household.r * scale[2] / model.dirty.η
-    costscale = scale[1] * scale[5]
-    taxcondition = committedcomplementarity(taxmultiplier * taxscale / costscale, a.τ / taxscale)
+    welfarescale = scale[1] * scale[5]
+    issuancecondition = committedcomplementarity(issuancemultiplier * (taxscale / model.dirty.ζ) / welfarescale, (model.dirty.η * a.xᵈ - a.a) / (taxscale / model.dirty.ζ))
     investmentcondition = committedcomplementarity(investmentmultiplier / scale[6], (model.clean.c - physical[2]) / scale[2])
 
-    SA.SVector((physical[3] - a.profit / model.household.r) / scale[3], (physical[4] - physical[2] * physical[1]) / scale[4], taxcondition, investmentcondition)
+    SA.SVector((physical[3] - a.profit / model.household.r) / scale[3], (physical[4] - physical[2] * physical[1]) / scale[4], issuancecondition, investmentcondition)
 end
 
 function terminalboundary!(residual::AbstractVector, u::AbstractVector, p::Union{CommittedParameters, ScaledCommittedParameters})
@@ -45,8 +45,8 @@ function terminalboundary!(residual::AbstractVector, u::AbstractVector, p::Union
     nothing
 end
 
-"Return (solution, scale); physical states are solution(s) .* scale, with s=t/horizon."
-function solvecommitted(model, xᶜ₀; horizon=400.0, nodes=81, tolerance=1e-8, initialtax=0.03, adaptive=false, maxiters=200, verbose=true, guess=nothing)
+"Maximise welfare and return (solution, scale); physical states are solution(s) .* scale, with s=t/horizon. Warm starts use welfare costates."
+function solvecommitted(model::AbstractModel, xᶜ₀; horizon=400.0, nodes=81, tolerance=1e-8, initialtax=0.03, adaptive=false, maxiters=200, verbose=true, guess=nothing)
     @unpack household, firm, dirty, clean = model
 
     if !(firm isa CESFirm && firm.ρ < 1) || firm.ρ ≈ 0
@@ -61,10 +61,10 @@ function solvecommitted(model, xᶜ₀; horizon=400.0, nodes=81, tolerance=1e-8,
     reference = committedstationary(model, initialtax)
     xscale, qscale = max(xᶜ₀, dirty.kᵈ), clean.c
     vscale = dirty.γᵈ * dirty.kᵈ^2 / (2r)
-    costscale = reference.y / r
+    welfarescale = reference.y / r
     vcscale = qscale * xscale
     # Order: xᶜ, q, vᵈ, vᶜ, λxᶜ, λq, λvᵈ, λvᶜ.
-    scale = SA.SVector(xscale, qscale, vscale, vcscale, costscale / xscale, costscale / qscale, costscale / vscale, costscale / vcscale)
+    scale = SA.SVector(xscale, qscale, vscale, vcscale, welfarescale / xscale, welfarescale / qscale, welfarescale / vscale, welfarescale / vcscale)
     initialcapacity, referencez = promote(xᶜ₀, reference.z)
     parameters = CommittedParameters(model, initialcapacity, referencez)
     scaledparameters = ScaledCommittedParameters(parameters, convert(eltype(scale), horizon), scale)
@@ -93,16 +93,18 @@ function solvecommitted(model, xᶜ₀; horizon=400.0, nodes=81, tolerance=1e-8,
     end
 
     bvpfunction = SciMLBase.BVPFunction{true}(dynamics!, (initialboundary!, terminalboundary!); bcresid_prototype=(zeros(eltype(scale), 4), zeros(eltype(scale), 4)), twopoint=Val(true))
-    bvp = SciMLBase.TwoPointBVProblem(bvpfunction, initialguess, (zero(r), one(r)), scaledparameters)
+    bvp = SciMLBase.TwoPointBVProblem(bvpfunction, initialguess, (zero(r), one(r)), scaledparameters; nlls=Val(false))
     jacobian = BVD.BVPJacobianAlgorithm(ADTypes.AutoSparse(ADTypes.AutoFiniteDiff()))
-    nonlinear = NonlinearSolve.LevenbergMarquardt(; disable_geodesic=Val(true))
+    # Require actual residual reduction; the installed LM acceptance cache retains an infinite loss.
+    nonlinear = NonlinearSolve.TrustRegion()
     if verbose
-        @info "Solving committed BVP" horizon nodes tolerance adaptive maxiters
+        @info "Maximising committed welfare" horizon nodes tolerance adaptive maxiters
     end
     solution = BVD.solve(bvp, BVD.MIRK4(; jac_alg=jacobian, nlsolve=nonlinear); dt=inv(nodes - 1), adaptive, abstol=tolerance, reltol=tolerance, nlsolve_kwargs=(; abstol=tolerance, reltol=tolerance, maxiters, show_trace=Val(verbose)), verbose)
     gap = maximum(abs, solution.resid)
     if verbose
         @info "Committed BVP finished" retcode=solution.retcode residual=gap meshpoints=length(solution.t) elapsed=(time_ns() - started) / 1e9
+        @info "Committed boundary residuals" initial=initialboundary(SA.SVector{8}(first(solution.u)), scaledparameters) terminal=terminalboundary(SA.SVector{8}(last(solution.u)), scaledparameters)
     end
     if !SciMLBase.successful_retcode(solution)
         error("Committed BVP failed: $(solution.retcode), residual=$(gap).")
@@ -147,19 +149,23 @@ function solvecommitted(model, xᶜ₀; horizon=400.0, nodes=81, tolerance=1e-8,
         error("Terminal investment remains positive.")
     end
 
-    marketgap, policygap = zero(r), zero(r)
+    marketgap, policygap, permitgap = zero(r), zero(r), zero(r)
     for u in states
         a, ∂w, ∂p, ∂π = committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=reference.z)
         marketgap = max(marketgap, abs(a.x - a.xᶜ - a.xᵈ))
         slope = ∂w[4] - (u[6] + u[1] * u[8]) * ∂p[4] - u[7] * ∂π[4]
-        violation = a.τ <= 64eps(one(r)) ? max(-slope, zero(r)) : 0 < a.xᵈ < dirty.kᵈ ? abs(slope) : zero(r)
+        violation = a.a <= 64eps(one(r)) ? max(slope, zero(r)) : a.a >= dirty.η * dirty.kᵈ - 64eps(one(r)) ? max(-slope, zero(r)) : abs(slope)
+        permitgap = max(permitgap, abs(a.τ - permitprice(a.a, a.p, dirty)), max(a.e - a.a, -a.a, a.a - dirty.η * dirty.kᵈ, zero(r)), abs(a.τ * (a.a - a.e)))
         policygap = max(policygap, violation)
     end
     if verbose
-        @info "Committed equilibrium checks" market=marketgap policy=policygap tailtax=tail.τ tailabatement=tail.h tailemissions=tail.e greenvalue=terminal[4]
+        @info "Committed equilibrium checks" market=marketgap permits=permitgap policy=policygap tailissuance=tail.a tailtax=tail.τ tailabatement=tail.h tailemissions=tail.e greenvalue=terminal[4]
     end
     if policygap > tolerance
         @warn "The selected policy branch has a nonzero Hamiltonian KKT residual." residual=policygap
+    end
+    if permitgap > tolerance
+        error("Permit pricing or issuance feasibility residual is $(permitgap), above tolerance=$(tolerance).")
     end
     solution, scale
 end

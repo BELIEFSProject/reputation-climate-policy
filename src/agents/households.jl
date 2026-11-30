@@ -1,12 +1,12 @@
 abstract type AbstractHousehold{T <: Real} end
-struct Household{T} <: AbstractHousehold{T}
+struct Household{T <: Real} <: AbstractHousehold{T}
     ν::T
     ϕ::T
     r::T
 
-    function Household(; calibration = Calibration(), ν::T = calibration.ν,
-                       ϕ::T = calibration.ϕ, r::T = calibration.r) where T
-        (ϕ ≈ 1) ? LinearHousehold(ν, r) : new{T}(ν, ϕ, r)
+    function Household(; calibration = Calibration(), ν = calibration.ν, ϕ = calibration.ϕ, r = calibration.r)
+        ν, ϕ, r = promote(ν, ϕ, r)
+        isone(ϕ) ? LinearHousehold(ν, r) : new{typeof(ν)}(ν, ϕ, r)
     end
 
     function Household(ν, ϕ, r)
@@ -28,7 +28,7 @@ function n′(ω, household::Household)
 end
 
 # Specialise unit-elastic labour supply.
-struct LinearHousehold{T} <: AbstractHousehold{T}
+struct LinearHousehold{T <: Real} <: AbstractHousehold{T}
     ν::T
     r::T
 end
@@ -44,32 +44,34 @@ function n′(household::LinearHousehold)
     inv(household.ν)
 end
 
+n′(ω, household::LinearHousehold) = n′(household)
+
 inversefrisch(household::Household) = household.ϕ
 inversefrisch(::LinearHousehold) = 1
 
 Household(calibration::Calibration; kwargs...) = Household(; calibration, kwargs...)
 
 "Unconstrained labour-market-clearing condition at energy-labour ratio `z`."
-function unconstrainedlabour(z, household::LinearHousehold, firm::CESFirm, r, deltaL)
-    firm.A * (1 - firm.α) * f(z, firm)^((1 - firm.ρ) / firm.ρ) / (household.ν * (1 + r * deltaL))
+function unconstrainedlabour(z, household::LinearHousehold, firm::CESFirm, r, δᴸ)
+    firm.A * (1 - firm.α) * f(z, firm)^((1 - firm.ρ) / firm.ρ) / (household.ν * (1 + r * δᴸ))
 end
 
-function unconstrainedlabour(z, household::LinearHousehold, firm::CobbDouglasFirm, r, deltaL)
-    firm.A * (1 - firm.α) * z^firm.α / (household.ν * (1 + r * deltaL))
+function unconstrainedlabour(z, household::LinearHousehold, firm::CobbDouglasFirm, r, δᴸ)
+    firm.A * (1 - firm.α) * z^firm.α / (household.ν * (1 + r * δᴸ))
 end
 
-function unconstrainedlabour(z, household::LinearHousehold, firm::LeontiefFirm, r, deltaL)
+function unconstrainedlabour(z, household::LinearHousehold, firm::LeontiefFirm, r, δᴸ)
     error("The Leontief labour supply at an interior energy-labour ratio is not unique.")
 end
 
-function unconstrainedlabour(z, household::Household, firm::CESFirm, r, deltaL)
-    (firm.A * (1 - firm.α) * f(z, firm)^((1 - firm.ρ) / firm.ρ) / (household.ν * (1 + r * deltaL)))^inv(household.ϕ)
+function unconstrainedlabour(z, household::Household, firm::CESFirm, r, δᴸ)
+    (firm.A * (1 - firm.α) * f(z, firm)^((1 - firm.ρ) / firm.ρ) / (household.ν * (1 + r * δᴸ)))^inv(household.ϕ)
 end
 
-function unconstrainedlabour(z, household::Household, firm::CobbDouglasFirm, r, deltaL)
-    (firm.A * (1 - firm.α) * z^firm.α / (household.ν * (1 + r * deltaL)))^inv(household.ϕ)
+function unconstrainedlabour(z, household::Household, firm::CobbDouglasFirm, r, δᴸ)
+    (firm.A * (1 - firm.α) * z^firm.α / (household.ν * (1 + r * δᴸ)))^inv(household.ϕ)
 end
 
-function unconstrainedlabour(z, household::Household, firm::LeontiefFirm, r, deltaL)
+function unconstrainedlabour(z, household::Household, firm::LeontiefFirm, r, δᴸ)
     error("The Leontief labour supply at an interior energy-labour ratio is is not unique.")
 end

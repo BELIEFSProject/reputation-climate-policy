@@ -10,7 +10,6 @@ Base.@kwdef struct Calibration{T <: Real}
     γ::T = 0.08
     τ̄::T = 0.25
     κᵇ::T = 1.0
-    ψ::T = 0.10 # Policymaker's private cost of departure from the announcement.
 
     ϵ::T = 1.0
     σ::T = 0.38

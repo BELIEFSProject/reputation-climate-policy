@@ -9,6 +9,9 @@ function savecommitted(filename, solution, scale, model; valuations=nothing, val
     states = map(u -> SA.SVector{8}(u) .* scale, solution.u)
     allocations = map(u -> first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=solution.prob.p.parameters.zguess)), states)
     JLD2.jldopen(filename, "w") do file
+        file["problem/objective"] = "Welfare maximisation"
+        file["problem/control"] = "Permit issuance a; levy τ(a,p)"
+        file["problem/issuancebound"] = model.dirty.η * model.dirty.kᵈ
         file["problem/φ₀"] = one(model.household.r)
         file["problem/horizon"] = solution.prob.p.horizon
         file["problem/tail"] = "Stationary allocation with interior dirty utilisation and partial compliance"
@@ -38,10 +41,17 @@ function savecommitted(filename, solution, scale, model; valuations=nothing, val
     filename
 end
 
-"Reload a saved physical path as the existing (guess, scale) warm-start interface."
+"Reload a saved path as (guess, scale), converting legacy cost-minimisation costates."
 function loadcommittedguess(filename)
     time, states, scale = JLD2.jldopen(filename, "r") do file
-        file["solution/normalisedtime"], file["solution/states"], SA.SVector{8}(file["solution/scale"])
+        states = file["solution/states"]
+        objective = haskey(file, "problem/objective") ? file["problem/objective"] : "Cost minimisation"
+        if objective == "Cost minimisation"
+            states[5:8, :] .*= -one(eltype(states))
+        elseif objective != "Welfare maximisation"
+            error("Unknown objective convention in saved results: $(objective).")
+        end
+        file["solution/normalisedtime"], states, SA.SVector{8}(file["solution/scale"])
     end
     guess = @closure s -> begin
         local j = clamp(searchsortedlast(time, s), 1, length(time) - 1)
