@@ -43,6 +43,7 @@ climate = Climate(calibration)
 bank = Bank(calibration)
 signal = Signal(calibration)
 government = Government(calibration)
+# This closed-form two-state illustration retains additive energy; the full CES benchmark is solvenopolicy.
 model = GeneralEquilibriumModel(household, firm, dirty, clean, climate, bank, signal, government)
 xᶜ₀ = 0.4
 

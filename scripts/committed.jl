@@ -37,11 +37,11 @@ includet("../src/utils/saving.jl")
 
 calibration = Calibration()
 model = GeneralEquilibriumModel(calibration)
-xᶜ₀ = 0.4
+xᶜ₀ = 0.2
 
 ## Solve
 # Full-information commitment (φ=1), choosing permit issuance a.
-solution, scale = solvecommitted(model, xᶜ₀; horizon=400.0, nodes=101, tolerance=1e-5, adaptive=false, maxiters=200, verbose=true)
+solution, scale = solvecommitted(model, xᶜ₀; horizon = 1_000., nodes = 101, tolerance = 1e-5, adaptive = false, maxiters = 200, verbose = true)
 
 ## Diagnostics
 # Solver time is s=t/horizon. Physical variables follow the order below.
@@ -55,7 +55,7 @@ tail, ∂f, ∂g, ∂τ = committedtail(model, xᶜ, vᵈ, q)
 Printf.@printf("Terminal: xc=%.6f q=%.6f vd=%.6f vc=%.6f issuance=%.6f tax=%.6f xd=%.6f h=%.6f emissions=%.6f\n", xᶜ, q, vᵈ, vᶜ, tail.a, tail.τ, tail.xᵈ, tail.h, tail.e)
 Printf.@printf("Collocation: retcode=%s residual=%.3e nodes=%d\n", string(solution.retcode), maximum(abs, solution.resid), length(solution.t))
 valuations, valuationresiduals = committedvaluation(solution, scale, model)
-Printf.@printf("Valuations: q=%.3e vd=%.3e vc=%.3e welfare=%.8f\n", valuationresiduals[1], valuationresiduals[2], valuationresiduals[3], valuations[4])
+Printf.@printf("Valuations: q=%.3e vd=%.3e vc=%.3e government payoff=%.8f\n", valuationresiduals[1], valuationresiduals[2], valuationresiduals[3], valuations[4])
 if maximum(abs, valuationresiduals) > 1e-3
     error("Discounted cash-flow errors exceed 1e-3 in scaled units; refine the solution before saving.")
 end
@@ -76,25 +76,27 @@ allocations = map(states) do u
 end
 terminalstate = last(states)
 reference = first(committedtail(model, terminalstate[1], terminalstate[3], terminalstate[2]))
-cleanprofits = map(a -> cleanprofit(a.p, a.xᶜ, a.investment, model.clean), allocations)
+cleanprofits = map(a -> cleanprofit(a.pᶜ, a.xᶜ, a.investment, model.clean), allocations)
 unusedpermits = map(a -> a.a - a.e, allocations)
-referenceprofit = cleanprofit(reference.p, reference.xᶜ, reference.investment, model.clean)
+referenceprofit = cleanprofit(reference.pᶜ, reference.xᶜ, reference.investment, model.clean)
 
 # Align the zero-policy path at the same inherited capacity and evaluate the same welfare flow.
 benchmarktrace, benchmarkorigin, benchmarksteady = solvenopolicy(model, xᶜ₀)
 # Continue at stationarity if the plotting horizon extends beyond the small local seed.
 benchmarkstates = map(t -> benchmarkorigin + t <= 0 ? SA.SVector{4}(benchmarktrace(benchmarkorigin + t)) : benchmarksteady, times)
 benchmarkallocations = map(u -> committedtaxallocation(model, u[1], u[3], u[4], u[2], zero(u[2])), benchmarkstates)
-benchmarkprofits = map(a -> cleanprofit(a.p, a.xᶜ, a.investment, model.clean), benchmarkallocations)
+benchmarkprofits = map(a -> cleanprofit(a.pᶜ, a.xᶜ, a.investment, model.clean), benchmarkallocations)
 benchmarkunused = map(a -> a.a - a.e, benchmarkallocations)
 
 # Quantities and numeraire values are normalised; flows are annual.
 allocationnames = (:q, :xᶜ, :x, :p, :z, :n, :ω, :y, :xᵈ, :investment, :e, :L, :profit, :πᶜ, :welfare, :a, :τ, :h, :vᵈ, :vᶜ, :L̄, :μ, :unused)
 labels = (L"q\;[\mathrm{value}/\mathrm{capacity}]", L"x_c\;[\mathrm{capacity}]", L"x\;[\mathrm{energy}/\mathrm{year}]", L"p\;[\mathrm{value}/\mathrm{energy}]", L"z\;[\mathrm{energy}/\mathrm{labour}]", L"n\;[\mathrm{labour}/\mathrm{year}]", L"\omega\;[\mathrm{value}/\mathrm{labour}]", L"y\;[\mathrm{value}/\mathrm{year}]", L"x_d\;[\mathrm{energy}/\mathrm{year}]", L"\dot{x}_c\;[\mathrm{capacity}/\mathrm{year}]", L"e\;[\mathrm{emissions}/\mathrm{year}]", L"L\;[\mathrm{value}]", L"\pi_d\;[\mathrm{value}/\mathrm{year}]", L"\pi_c\;[\mathrm{value}/\mathrm{year}]", L"w\;[\mathrm{value}/\mathrm{year}]", L"a\;[\mathrm{emissions}/\mathrm{year}]", L"\tau\;[\mathrm{value}/\mathrm{emissions}]", L"h\;[\mathrm{emissions}/\mathrm{year}]", L"v_d\;[\mathrm{value}]", L"v_c\;[\mathrm{value}]", L"\bar{L}\;[\mathrm{value}]", L"\mu\;[\mathrm{year}^{-1}]", L"a-e\;[\mathrm{emissions}/\mathrm{year}]")
 colour, benchmarkcolour, referencecolour = "#0072B2", "#D55E00", "#666666"
+allocationnames = (allocationnames..., :pᵈ, :pᶜ, :payoff)
+labels = (labels..., L"p_d\;[\mathrm{value}/\mathrm{energy}]", L"p_c\;[\mathrm{value}/\mathrm{energy}]", L"\widetilde w\;[\mathrm{value}/\mathrm{year}]")
 
 CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=15, linewidth=2)
-committedfigure = CairoMakie.Figure(size=(1440, 1640))
+committedfigure = CairoMakie.Figure(size=(1440, 1900))
 CairoMakie.Label(committedfigure[0, 1:4], "Full-information committed government"; fontsize=21)
 for (j, name) in enumerate(allocationnames)
     row, column = fld(j - 1, 4) + 1, mod(j - 1, 4) + 1
@@ -107,9 +109,9 @@ for (j, name) in enumerate(allocationnames)
     CairoMakie.hlines!(axis, [referencevalue]; color=referencecolour, linestyle=:dash)
     CairoMakie.scatter!(axis, [last(times)], [referencevalue]; color=referencecolour, markersize=6)
 end
-phaseaxis = CairoMakie.Axis(committedfigure[6, 4]; xlabel=labels[2], ylabel=labels[1], title="Phase portrait")
+phaseaxis = CairoMakie.Axis(committedfigure[7, 3:4]; xlabel=labels[2], ylabel=labels[1], title="Phase portrait")
 CairoMakie.lines!(phaseaxis, map(a -> a.xᶜ, allocations), map(a -> a.q, allocations); color=colour)
 CairoMakie.lines!(phaseaxis, map(a -> a.xᶜ, benchmarkallocations), map(a -> a.q, benchmarkallocations); color=benchmarkcolour, linestyle=:dashdot)
 CairoMakie.scatter!(phaseaxis, [reference.xᶜ], [reference.q]; color=referencecolour, markersize=10)
-CairoMakie.Label(committedfigure[7, 1:4], "Blue: committed; orange dash-dot: no policy; grey: committed stationary tail. Quantities and values are normalised."; fontsize=13)
+CairoMakie.Label(committedfigure[8, 1:4], "Blue: committed; orange dash-dot: no policy; grey: committed stationary tail. Quantities and values are normalised."; fontsize=13)
 committedfigure

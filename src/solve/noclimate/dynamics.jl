@@ -11,6 +11,7 @@ end
 
 "Clear energy markets at clean capacity xᶜ, assuming slack credit and no policy."
 function noclimateprice(xᶜ, model::AbstractModel{<:AbstractHousehold, <:CESFirm})
+    model.energy isa AdditiveEnergy || throw(ArgumentError("The two-state slack-credit illustration assumes additive energy; use solvenopolicy for CES energy with collateral finance."))
     if xᶜ < 0
         throw(DomainError(xᶜ, "Clean capacity must be non-negative."))
     end

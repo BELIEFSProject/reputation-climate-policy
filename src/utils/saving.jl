@@ -9,8 +9,10 @@ function savecommitted(filename, solution, scale, model; valuations=nothing, val
     states = map(u -> SA.SVector{8}(u) .* scale, solution.u)
     allocations = map(u -> first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=solution.prob.p.parameters.zguess)), states)
     JLD2.jldopen(filename, "w") do file
-        file["problem/objective"] = "Welfare maximisation"
-        file["problem/control"] = "Permit issuance a; levy τ(a,p)"
+        file["problem/objective"] = "Government payoff maximisation"
+        file["problem/control"] = "Permit issuance a; levy τ(a,pᵈ)"
+        file["problem/energyaggregation"] = string(typeof(model.energy))
+        file["problem/implementationcost"] = model.government.κτ
         file["problem/issuancebound"] = model.dirty.η * model.dirty.kᵈ
         file["problem/φ₀"] = one(model.household.r)
         file["problem/horizon"] = solution.prob.p.horizon
@@ -48,7 +50,7 @@ function loadcommittedguess(filename)
         objective = haskey(file, "problem/objective") ? file["problem/objective"] : "Cost minimisation"
         if objective == "Cost minimisation"
             states[5:8, :] .*= -one(eltype(states))
-        elseif objective != "Welfare maximisation"
+        elseif !(objective in ("Welfare maximisation", "Government payoff maximisation"))
             error("Unknown objective convention in saved results: $(objective).")
         end
         file["solution/normalisedtime"], states, SA.SVector{8}(file["solution/scale"])

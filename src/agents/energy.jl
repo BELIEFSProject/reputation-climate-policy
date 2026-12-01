@@ -1,3 +1,53 @@
+abstract type AbstractEnergyAggregate end
+
+struct AdditiveEnergy <: AbstractEnergyAggregate end
+
+struct CESEnergy{T <: Real} <: AbstractEnergyAggregate
+    α::T
+    ρ::T
+end
+
+function EnergyAggregate(calibration::Calibration)
+    α, ρ = calibration.αᵉ, calibration.ρᵉ
+    if !(0 < α < 1 && ρ <= 1)
+        throw(ArgumentError("Require 0<αᵉ<1 and ρᵉ≤1 for the energy CES."))
+    end
+    isone(ρ) && α == one(α) / 2 ? AdditiveEnergy() : CESEnergy(α, ρ)
+end
+
+energyaggregate(xᵈ, xᶜ, ::AdditiveEnergy) = xᵈ + xᶜ
+
+"Normalisation preserves x=2xᵈ when xᵈ=xᶜ, including the additive limit."
+function energyaggregate(xᵈ, xᶜ, energy::CESEnergy)
+    α, ρ = energy.α, energy.ρ
+    if iszero(ρ)
+        return 2 * xᵈ^α * xᶜ^(1 - α)
+    end
+    if ρ < 0 && (iszero(xᵈ) || iszero(xᶜ))
+        return zero(xᵈ + xᶜ)
+    end
+    2 * (α * xᵈ^ρ + (1 - α) * xᶜ^ρ)^inv(ρ)
+end
+
+energymarginals(xᵈ, xᶜ, ::AdditiveEnergy) = SA.SVector(one(xᵈ + xᶜ), one(xᵈ + xᶜ))
+energyhessian(xᵈ, xᶜ, ::AdditiveEnergy) = zero(SA.SMatrix{2, 2, typeof(xᵈ + xᶜ)})
+
+function energymarginals(xᵈ, xᶜ, energy::CESEnergy)
+    x = energyaggregate(xᵈ, xᶜ, energy)
+    if iszero(energy.ρ)
+        return SA.SVector(energy.α * x / xᵈ, (1 - energy.α) * x / xᶜ)
+    end
+    factor = 2 * (x / 2)^(1 - energy.ρ)
+    SA.SVector(factor * energy.α * xᵈ^(energy.ρ - 1), factor * (1 - energy.α) * xᶜ^(energy.ρ - 1))
+end
+
+function energyhessian(xᵈ, xᶜ, energy::CESEnergy)
+    x = energyaggregate(xᵈ, xᶜ, energy)
+    gᵈ, gᶜ = energymarginals(xᵈ, xᶜ, energy)
+    cross = (1 - energy.ρ) * gᵈ * gᶜ / x
+    SA.SMatrix{2, 2}(-(1 - energy.ρ) * gᵈ / xᵈ + (1 - energy.ρ) * gᵈ^2 / x, cross, cross, -(1 - energy.ρ) * gᶜ / xᶜ + (1 - energy.ρ) * gᶜ^2 / x)
+end
+
 abstract type AbstractDirtyEnergy{T <: Real} end
 
 struct DirtyEnergy{T <: Real} <: AbstractDirtyEnergy{T}

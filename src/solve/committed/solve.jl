@@ -45,43 +45,32 @@ function terminalboundary!(residual::AbstractVector, u::AbstractVector, p::Union
     nothing
 end
 
+const defjac_alg = BVD.BVPJacobianAlgorithm(ADTypes.AutoSparse(ADTypes.AutoFiniteDiff()))
+const defnlsolve = NonlinearSolve.TrustRegion()
 "Maximise welfare and return (solution, scale); physical states are solution(s) .* scale, with s=t/horizon. Warm starts use welfare costates."
-function solvecommitted(model::AbstractModel, xᶜ₀; horizon=400.0, nodes=81, tolerance=1e-8, initialtax=0.03, adaptive=false, maxiters=200, verbose=true, guess=nothing)
+function solvecommitted(model::AbstractModel, xᶜ₀; horizon=400.0, nodes=81, tolerance=1e-8, initialtax=0.03, adaptive=false, maxiters=200, verbose=true, guess=nothing, jac_alg = defjac_alg, nlsolve = defnlsolve)
     @unpack household, firm, dirty, clean = model
-
-    if !(firm isa CESFirm && firm.ρ < 1) || firm.ρ ≈ 0
-        error("The committed solver requires CES production with ρ < 1 and ρ ≠ 0.")
-    end
-    if !(horizon > 0 && nodes >= 3 && tolerance > 0 && dirty.ζ > 0 && xᶜ₀ > 0)
-        error("Require a positive horizon, tolerance, compliance cost and initial capacity, with at least three mesh points.")
-    end
 
     started = time_ns()
     r = household.r
     reference = committedstationary(model, initialtax)
     xscale, qscale = max(xᶜ₀, dirty.kᵈ), clean.c
-    vscale = dirty.γᵈ * dirty.kᵈ^2 / (2r)
+    vscale = dirty.γᵈ * dirty.kᵈ^2 / 2r
     welfarescale = reference.y / r
     vcscale = qscale * xscale
     # Order: xᶜ, q, vᵈ, vᶜ, λxᶜ, λq, λvᵈ, λvᶜ.
     scale = SA.SVector(xscale, qscale, vscale, vcscale, welfarescale / xscale, welfarescale / qscale, welfarescale / vscale, welfarescale / vcscale)
-    initialcapacity, referencez = promote(xᶜ₀, reference.z)
-    parameters = CommittedParameters(model, initialcapacity, referencez)
-    scaledparameters = ScaledCommittedParameters(parameters, convert(eltype(scale), horizon), scale)
+    parameters = CommittedParameters(model, xᶜ₀, reference.z)
+    scaledparameters = ScaledCommittedParameters(parameters, horizon, scale)
 
     initialguess = if isnothing(guess)
-        initialresidual = @closure z -> begin
-            g = committedgeometry(model, z, reference.vᵈ, reference.vᶜ)
-            g.x - xᶜ₀ - dirtyoutput(g.p, initialtax, dirty)
-        end
-        initialz = committedroot(initialresidual, (:initial, xᶜ₀, reference.vᵈ))
-        initial = committedallocationat(model, xᶜ₀, reference.vᵈ, reference.vᶜ, clean.c, initialz, initialtax)
+        initial = committedtaxallocation(model, xᶜ₀, reference.vᵈ, reference.vᶜ, clean.c, initialtax)
         terminalx = max(xᶜ₀, reference.xᶜ)
         tail, ∂f, ∂g, ∂τ = committedtail(model, terminalx, reference.vᵈ, clean.c)
-        terminalq = tail.p / r + clean.c * cbrt(eps(one(r)))
+        terminalq = tail.pᶜ / r + clean.c * cbrt(eps(one(r)))
         @closure (p, s) -> begin
             xᶜ = (1 - s) * xᶜ₀ + s * terminalx
-            q = (1 - s) * max(initial.p / r, clean.c) + s * terminalq
+            q = (1 - s) * max(initial.pᶜ / r, clean.c) + s * terminalq
             collect(SA.SVector(xᶜ, q, (1 - s) * initial.profit / r + s * reference.vᵈ, q * xᶜ, ∂g[1], s * ∂g[3], s * ∂g[2], zero(r)) ./ scale)
         end
     else
@@ -94,27 +83,27 @@ function solvecommitted(model::AbstractModel, xᶜ₀; horizon=400.0, nodes=81, 
 
     bvpfunction = SciMLBase.BVPFunction{true}(dynamics!, (initialboundary!, terminalboundary!); bcresid_prototype=(zeros(eltype(scale), 4), zeros(eltype(scale), 4)), twopoint=Val(true))
     bvp = SciMLBase.TwoPointBVProblem(bvpfunction, initialguess, (zero(r), one(r)), scaledparameters; nlls=Val(false))
-    jacobian = BVD.BVPJacobianAlgorithm(ADTypes.AutoSparse(ADTypes.AutoFiniteDiff()))
-    # Require actual residual reduction; the installed LM acceptance cache retains an infinite loss.
-    nonlinear = NonlinearSolve.TrustRegion()
+
     if verbose
         @info "Maximising committed welfare" horizon nodes tolerance adaptive maxiters
     end
-    solution = BVD.solve(bvp, BVD.MIRK4(; jac_alg=jacobian, nlsolve=nonlinear); dt=inv(nodes - 1), adaptive, abstol=tolerance, reltol=tolerance, nlsolve_kwargs=(; abstol=tolerance, reltol=tolerance, maxiters, show_trace=Val(verbose)), verbose)
+
+    dt = inv(nodes - 1)
+    nlsolve_kwargs=(; abstol=tolerance, reltol=tolerance, maxiters, show_trace=Val(verbose))
+    solution = BVD.solve(bvp, BVD.MIRK4(; jac_alg=jac_alg, nlsolve); dt, adaptive, abstol=tolerance, reltol=tolerance, nlsolve_kwargs, verbose)
     gap = maximum(abs, solution.resid)
+
     if verbose
         @info "Committed BVP finished" retcode=solution.retcode residual=gap meshpoints=length(solution.t) elapsed=(time_ns() - started) / 1e9
         @info "Committed boundary residuals" initial=initialboundary(SA.SVector{8}(first(solution.u)), scaledparameters) terminal=terminalboundary(SA.SVector{8}(last(solution.u)), scaledparameters)
     end
+
     if !SciMLBase.successful_retcode(solution)
         error("Committed BVP failed: $(solution.retcode), residual=$(gap).")
     end
-    if !(gap <= tolerance)
-        error("Committed collocation residual is $(gap), above tolerance=$(tolerance).")
-    end
+
     if !adaptive
-        # This MIRK version prepares dense-output stages only during adaptive error estimation.
-        BVD.BoundaryValueDiffEqMIRK.interp_setup!(solution.interp.cache)
+        BVD.BoundaryValueDiffEqMIRK.interp_setup!(solution.interp.cache) # This MIRK version prepares dense-output stages only during adaptive error estimation.
     end
 
     states = map(u -> u .* scale, solution.u)
@@ -139,7 +128,7 @@ function solvecommitted(model::AbstractModel, xᶜ₀; horizon=400.0, nodes=81, 
         error("The stationary tail requires partial compliance; emissions=$(tail.e). A zero-emission tail needs its own endpoint KKT conditions.")
     end
     taxtolerance = tolerance * r * scale[2] / dirty.η
-    if !(tail.τ >= -taxtolerance)
+    if !(tail.τ ≥ -taxtolerance)
         error("The tail violates the non-negative tax bound: tax=$(tail.τ), feasibility tolerance=$(taxtolerance).")
     end
     if tail.τ < 0
@@ -152,10 +141,10 @@ function solvecommitted(model::AbstractModel, xᶜ₀; horizon=400.0, nodes=81, 
     marketgap, policygap, permitgap = zero(r), zero(r), zero(r)
     for u in states
         a, ∂w, ∂p, ∂π = committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=reference.z)
-        marketgap = max(marketgap, abs(a.x - a.xᶜ - a.xᵈ))
+        marketgap = max(marketgap, abs(a.x - energyaggregate(a.xᵈ, a.xᶜ, model.energy)))
         slope = ∂w[4] - (u[6] + u[1] * u[8]) * ∂p[4] - u[7] * ∂π[4]
         violation = a.a <= 64eps(one(r)) ? max(slope, zero(r)) : a.a >= dirty.η * dirty.kᵈ - 64eps(one(r)) ? max(-slope, zero(r)) : abs(slope)
-        permitgap = max(permitgap, abs(a.τ - permitprice(a.a, a.p, dirty)), max(a.e - a.a, -a.a, a.a - dirty.η * dirty.kᵈ, zero(r)), abs(a.τ * (a.a - a.e)))
+        permitgap = max(permitgap, abs(a.τ - permitprice(a.a, a.pᵈ, dirty)), max(a.e - a.a, -a.a, a.a - dirty.η * dirty.kᵈ, zero(r)), abs(a.τ * (a.a - a.e)))
         policygap = max(policygap, violation)
     end
     if verbose

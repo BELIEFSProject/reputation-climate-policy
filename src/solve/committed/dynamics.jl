@@ -12,11 +12,11 @@ function dynamics(u::TU, p::CommittedParameters, t) where TU <: SA.StaticVector{
     r = model.household.r
     xᶜ, q, vᵈ, vᶜ, λxᶜ, λq, λvᵈ, λvᶜ = u
     a, ∂w, ∂p, ∂π = committedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ; zguess=p.zguess)
-    ∂πᶜ = xᶜ * ∂p + SA.SVector(a.p, 0, 0, 0)
+    ∂πᶜ = xᶜ * ∂p + SA.SVector(a.pᶜ, 0, 0, 0)
     ẋᶜ = a.investment
-    q̇ = r * q - a.p
+    q̇ = r * q - a.pᶜ
     v̇ᵈ = r * vᵈ - a.profit
-    v̇ᶜ = r * vᶜ - cleanprofit(a.p, xᶜ, a.investment, model.clean)
+    v̇ᶜ = r * vᶜ - cleanprofit(a.pᶜ, xᶜ, a.investment, model.clean)
     λ̇xᶜ = r * λxᶜ - ∂w[1] + λq * ∂p[1] + λvᵈ * ∂π[1] + λvᶜ * ∂πᶜ[1]
     # Green investment spending reduces both welfare and green equity cash flows.
     # At q=c use the inactive limiting derivative.
@@ -40,6 +40,11 @@ function committedterminal(u::SA.StaticVector{8}, p::CommittedParameters)
     tailq = clamp(q, eps(one(float(q))), model.clean.c)
     a, ∂f, ∂g, ∂τ = committedtail(model, xᶜ, vᵈ, tailq)
     wedge = ∂g - SA.SVector(λxᶜ + q * λvᶜ, λvᵈ, λq + xᶜ * λvᶜ)
+    if model.energy isa CESEnergy
+        normal = SA.SMatrix{3, 3}(hcat(-∂f, -∂τ / model.dirty.ζ, SA.SVector(zero(q), zero(q), one(q))))
+        multipliers = normal \ wedge
+        return a, multipliers[2], multipliers[3]
+    end
     if iszero(∂τ[1])
         throw(DomainError(∂τ[1], "The stationary endpoint price chart is singular."))
     end

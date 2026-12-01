@@ -4,6 +4,9 @@ import JLD2
 import Roots
 import StaticArrays as SA
 import SciMLBase
+import ADTypes
+import BoundaryValueDiffEq as BVD
+import NonlinearSolve
 import OrdinaryDiffEq as ODE
 import LinearAlgebra as LA
 import QuadGK
@@ -34,7 +37,7 @@ end
     @test Household(; ϕ=1) isa LinearHousehold
     @test Household(; ϕ=1 + 1e-9) isa Household
     for ϕ in (0.5, 1.0, 2.0)
-        model = GeneralEquilibriumModel(Calibration(; ϕ))
+        model = GeneralEquilibriumModel(Calibration(; ϕ, ρᵉ=1.0, κτ=0.0))
         household, firm, bank = model.household, model.firm, model.bank
         @test model isa AbstractModel{typeof(household), typeof(firm)}
         for z in (0.2, 1.0, 3.0), employment in (0.4, 1.5)
@@ -62,7 +65,7 @@ end
         @test ratio isa T
         @test ratio ≈ z
     end
-    model = GeneralEquilibriumModel(Calibration())
+    model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))
     for issuance in (0.0, 0.2, 0.8)
         allocation = committedallocation(model, 0.8, 0.6, 3.0, 4.5, issuance)
         @test inputratio(allocation.p, allocation.xᶜ + allocation.xᵈ, model) ≈ allocation.z
@@ -70,7 +73,7 @@ end
 end
 
 @testset "No-policy comparison with bank constraints" begin
-    model = GeneralEquilibriumModel(Calibration())
+    model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))
     trace, origin, steady = solvenopolicy(model, 0.4)
     @test SciMLBase.successful_retcode(trace)
     @test origin < -400
@@ -95,7 +98,7 @@ end
 end
 
 @testset "Infeasible stationary-tail trials" begin
-    model = GeneralEquilibriumModel(Calibration())
+    model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))
     xᶜ, vᵈ, q = eps(), 1.093967270380198, 831.4318180277892
     @test_throws DomainError committedtail(model, xᶜ, vᵈ, q)
     parameters = CommittedParameters(model, 0.4, 1.0)
@@ -108,7 +111,7 @@ end
 end
 
 @testset "Green equity and physical equations" begin
-    calibration = Calibration()
+    calibration = Calibration(; ρᵉ=1.0, κτ=0.0)
     model = GeneralEquilibriumModel(calibration)
     @test model.government.υ == model.dirty.γᵈ
     @test model.bank.θᶜ == model.bank.θ
@@ -211,7 +214,7 @@ end
 end
 
 @testset "Welfare-maximising policy bounds" begin
-    model = GeneralEquilibriumModel(Calibration())
+    model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))
     for (xᶜ, vᶜ) in ((0.4, 3.0), (0.05, 10.0)), (λq, λvᵈ, λvᶜ) in ((0.0, 0.0, 0.0), (-0.1, -0.2, -0.3), (0.1, 0.2, 0.3), (0.1, -2.0, 0.0))
         selected = first(committedpolicy(model, xᶜ, 0.6, vᶜ, 4.5, λq, λvᵈ, λvᶜ))
         value = selected.welfare - (λq + xᶜ * λvᶜ) * selected.p - λvᵈ * selected.profit
@@ -274,7 +277,7 @@ end
 end
 
 @testset "Zero-price permits and fixed issuance" begin
-    model = GeneralEquilibriumModel(Calibration())
+    model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))
     for issuance in (0.0, 0.2, 0.8, 1.0, 1.2)
         allocation = committedallocation(model, 0.8, 0.6, 3.0, 4.5, issuance)
         @test allocation.a == issuance
@@ -292,7 +295,7 @@ end
 
 @testset "Issuance tail multiplier scaling" begin
     for ζ in (0.5, 2.0)
-        model = GeneralEquilibriumModel(Calibration(; ζ))
+        model = GeneralEquilibriumModel(Calibration(; ζ, ρᵉ=1.0, κτ=0.0))
         reference = committedstationary(model, 0.0)
         tail, ∂f, ∂g, ∂τ = committedtail(model, reference.xᶜ, reference.vᵈ, reference.q)
         λvᶜ, valuationmultiplier, issuancemultiplier, investmentmultiplier = 0.3, 0.2, 0.4, 0.5

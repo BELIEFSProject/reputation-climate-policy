@@ -25,6 +25,8 @@ struct CommittedAllocation{T}
     n::T
     ω::T
     p::T
+    pᵈ::T
+    pᶜ::T
     x::T
     xᵈ::T
     xᶜ::T
@@ -41,6 +43,7 @@ struct CommittedAllocation{T}
     e::T
     investment::T
     welfare::T
+    payoff::T
     profit::T
 end
 
@@ -86,13 +89,15 @@ function committedallocationat(model, xᶜ, vᵈ, vᶜ, q, z, τ; geometry=commi
     @unpack household, firm, bank, dirty, clean = model
     investment = cleaninvestment(q, clean)
     welfare = w(geometry.n, xᵈ, h, investment, xᶜ, geometry.y, household, dirty, clean, model.government, model.climate.γ)
-    profit = (geometry.p - dirty.η * τ) * xᵈ - dirty.γᵈ * xᵈ^2 / 2 + τ * h - dirty.ζ * h^2 / 2
+    pᵈ, pᶜ = geometry.p .* energymarginals(xᵈ, xᶜ, model.energy)
+    profit = (pᵈ - dirty.η * τ) * xᵈ - dirty.γᵈ * xᵈ^2 / 2 + τ * h - dirty.ζ * h^2 / 2
+    payoff = governmentpayoff(welfare, τ, model.government)
     ω = wage(z, geometry.n, household)
     L = liquidity(z, geometry.n, household, firm, bank.δᴸ)
     μ = max(shadowcost(z, geometry.n, household, firm, bank.δᴸ, household.r), zero(q))
     T = promote_type(typeof(geometry.p), typeof(welfare), typeof(xᶜ), typeof(vᵈ), typeof(vᶜ), typeof(q), typeof(a), typeof(τ))
 
-    CommittedAllocation{T}(z, geometry.n, ω, geometry.p, geometry.x, xᵈ, xᶜ, geometry.y, L, lendinglimit(vᵈ, vᶜ, bank), μ, vᵈ, vᶜ, q, a, τ, h, dirty.η * xᵈ - h, investment, welfare, profit)
+    CommittedAllocation{T}(z, geometry.n, ω, geometry.p, pᵈ, pᶜ, geometry.x, xᵈ, xᶜ, geometry.y, L, lendinglimit(vᵈ, vᶜ, bank), μ, vᵈ, vᶜ, q, a, τ, h, dirty.η * xᵈ - h, investment, welfare, payoff, profit)
 end
 
 "Clear the intratemporal markets for a given expected levy and private valuations."
@@ -142,10 +147,10 @@ end
 
 ## Policy and fixed-issuance derivatives
 
-"Return welfare, price and profit gradients at fixed issuance, ordered as (xᶜ, vᵈ, vᶜ, a)."
-function committedderivatives(model, allocation, λq, λvᵈ)
+"Government payoff, clean price and dirty profit gradients, ordered as (xᶜ,vᵈ,vᶜ,a)."
+function committedderivatives(model, allocation, λq, λvᵈ; creditbranch=:auto, dirtybranch=:auto)
     @unpack household, dirty = model
-    margin = allocation.p - dirty.η * allocation.τ
+    margin = allocation.pᵈ - dirty.η * allocation.τ
     roundoff = 64 * eps(one(float(margin)))
     geometry = committedgeometry(model, allocation.z, allocation.vᵈ, allocation.vᶜ)
     creditkink = abs(geometry.creditgap) <= roundoff
@@ -160,23 +165,29 @@ function committedderivatives(model, allocation, λq, λvᵈ)
         issuancesupply = active && !capacity ? dirty.ζ * dirty.η * χ : zero(margin)
         τp = active && !capacity ? dirty.ζ * dirty.η * χ : zero(margin)
         τa = !active ? zero(margin) : capacity ? -dirty.ζ : -dirty.ζ * dirty.γᵈ * χ
-        denominator = g.xz - χ * g.pz
-        ∂z = SA.SVector(inv(denominator), -(g.xv - χ * g.pv) / denominator, -(g.xvᶜ - χ * g.pvᶜ) / denominator, issuancesupply / denominator)
+        gᵈ, gᶜ = energymarginals(allocation.xᵈ, allocation.xᶜ, model.energy)
+        hessian = energyhessian(allocation.xᵈ, allocation.xᶜ, model.energy)
+        jacobian = SA.SMatrix{2, 2}(g.xz, -χ * gᵈ * g.pz, -gᵈ, one(margin) - χ * g.p * hessian[1, 1])
+        forcing = SA.SMatrix{2, 4}(gᶜ, χ * g.p * hessian[1, 2], -g.xv, χ * gᵈ * g.pv, -g.xvᶜ, χ * gᵈ * g.pvᶜ, zero(margin), issuancesupply)
+        responses = jacobian \ forcing
+        ∂z, ∂xᵈ = SA.SVector{4}(responses[1, :]), SA.SVector{4}(responses[2, :])
         ∂n = g.nz * ∂z + SA.SVector(zero(margin), g.nv, g.nvᶜ, zero(margin))
         ∂p = g.pz * ∂z + SA.SVector(zero(margin), g.pv, g.pvᶜ, zero(margin))
+        capacitydirection = SA.SVector(one(margin), zero(margin), zero(margin), zero(margin))
+        ∂pᵈ = gᵈ * ∂p + g.p * (hessian[1, 1] * ∂xᵈ + hessian[1, 2] * capacitydirection)
+        ∂pᶜ = gᶜ * ∂p + g.p * (hessian[2, 1] * ∂xᵈ + hessian[2, 2] * capacitydirection)
         direction = SA.SVector(zero(margin), zero(margin), zero(margin), one(margin))
-        ∂τ = τp * ∂p + τa * direction
-        ∂xᵈ = χ * ∂p + issuancesupply * direction
+        ∂τ = τp * ∂pᵈ + τa * direction
         ∂h = active ? dirty.η * ∂xᵈ - direction : zero(direction)
         ∂e = dirty.η * ∂xᵈ - ∂h
         ∂y = g.yz * ∂z + SA.SVector(zero(margin), g.yv, g.yvᶜ, zero(margin))
-        ∂w = (1 - model.climate.γ * allocation.e) * ∂y - household.ν * allocation.n^inversefrisch(household) * ∂n - model.government.υ * allocation.xᵈ * ∂xᵈ - dirty.ζ * allocation.h * ∂h - model.climate.γ * allocation.y * ∂e
-        ∂π = allocation.xᵈ * ∂p - allocation.e * ∂τ
-        ∂w, ∂p, ∂π
+        ∂w = (1 - model.climate.γ * allocation.e) * ∂y - household.ν * allocation.n^inversefrisch(household) * ∂n - model.government.υ * allocation.xᵈ * ∂xᵈ - dirty.ζ * allocation.h * ∂h - model.climate.γ * allocation.y * ∂e - model.government.κτ * allocation.τ * ∂τ
+        ∂π = allocation.xᵈ * ∂pᵈ - allocation.e * ∂τ
+        ∂w, ∂pᶜ, ∂π
     end
 
-    selected = derivatives(:auto, :auto)
-    if !creditkink && !capacitykink
+    selected = derivatives(creditbranch, dirtybranch)
+    if creditbranch !== :auto || dirtybranch !== :auto || (!creditkink && !capacitykink)
         return selected
     end
 
@@ -231,7 +242,7 @@ function committedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ; zguess
         local h = τ / dirty.ζ
         local e = dirty.η * xᵈ - h
         local τz = (g.pz - dirty.γᵈ * g.xz) / dirty.η
-        slope = -household.ν * g.n^inversefrisch(household) * g.nz + (1 - model.climate.γ * e) * g.yz - (model.government.υ * xᵈ + model.climate.γ * dirty.η * g.y + λvᵈ * dirty.γᵈ * xᵈ) * g.xz + (model.climate.γ * g.y - (1 + λvᵈ) * τ) * τz / dirty.ζ - pricecostate * g.pz
+        slope = -household.ν * g.n^inversefrisch(household) * g.nz + (1 - model.climate.γ * e) * g.yz - (model.government.υ * xᵈ + model.climate.γ * dirty.η * g.y + λvᵈ * dirty.γᵈ * xᵈ) * g.xz + (model.climate.γ * g.y - (1 + λvᵈ) * τ) * τz / dirty.ζ - pricecostate * g.pz - model.government.κτ * τ * τz
         z - clamp(ratio + slope, lower, upper)
     end
     z = if lower == upper
@@ -253,7 +264,7 @@ function committedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ; zguess
         local τ = clamp((g.p - dirty.γᵈ * xᵈ) / dirty.η, zero(q), dirty.ζ * dirty.η * xᵈ)
         committedallocationat(model, xᶜ, vᵈ, vᶜ, q, ratio, τ; geometry=g)
     end
-    value = @closure a -> a.welfare - pricecostate * a.p - λvᵈ * a.profit
+    value = @closure a -> a.payoff - pricecostate * a.pᶜ - λvᵈ * a.profit
     allocation = candidate(z)
     for ratio in (lower, upper)
         boundary = candidate(ratio)
@@ -273,7 +284,8 @@ function committedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ; zguess
     g = committedgeometry(model, upper, vᵈ, vᶜ)
     if g.x - xᶜ >= dirty.kᵈ - 64eps(one(q)) * max(one(q), dirty.kᵈ)
         taxtop = clamp((g.p - dirty.γᵈ * dirty.kᵈ) / dirty.η, zero(q), dirty.ζ * dirty.η * dirty.kᵈ)
-        vertex = λvᵈ > -1 ? clamp((model.climate.γ * g.y + λvᵈ * dirty.ζ * dirty.η * dirty.kᵈ) / (1 + λvᵈ), zero(q), taxtop) : zero(q)
+        curvature = 1 + λvᵈ + model.government.κτ * dirty.ζ
+        vertex = curvature > 0 ? clamp((model.climate.γ * g.y + λvᵈ * dirty.ζ * dirty.η * dirty.kᵈ) / curvature, zero(q), taxtop) : zero(q)
         for a in (dirty.η * dirty.kᵈ, dirty.η * dirty.kᵈ - vertex / dirty.ζ, dirty.η * dirty.kᵈ - taxtop / dirty.ζ)
             τ = permitprice(a, g.p, dirty)
             capacity = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, upper, τ; geometry=g, a)
@@ -319,10 +331,12 @@ function committedtail(model, xᶜ, vᵈ, q)
     ∂h = ∂τ / model.dirty.ζ
     ∂e = model.dirty.η * ∂xᵈ - ∂h
     ∂y = geometry.yz * ∂z + SA.SVector(zero(q), geometry.yv, zero(q)) + geometry.yvᶜ * ∂vᶜ
-    ∂w = (1 - model.climate.γ * allocation.e) * ∂y - model.household.ν * geometry.n^inversefrisch(model.household) * ∂n - model.government.υ * xᵈ * ∂xᵈ - model.dirty.ζ * h * ∂h - model.climate.γ * geometry.y * ∂e
+    ∂w = (1 - model.climate.γ * allocation.e) * ∂y - model.household.ν * geometry.n^inversefrisch(model.household) * ∂n - model.government.υ * xᵈ * ∂xᵈ - model.dirty.ζ * h * ∂h - model.climate.γ * geometry.y * ∂e - model.government.κτ * τ * ∂τ
     ∂f = SA.SVector(zero(q), one(q), zero(q)) - (xᵈ * ∂p - allocation.e * ∂τ) / r
 
     allocation, ∂f, ∂w / r, ∂τ
 end
 
 committedcomplementarity(a, b) = hypot(a, b) - a - b
+
+include("ces.jl")

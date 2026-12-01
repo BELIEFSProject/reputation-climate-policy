@@ -3,7 +3,7 @@ function dynamics(u::SA.StaticVector{4}, model::AbstractModel, t)
     xᶜ, q, vᵈ, vᶜ = u
     a = committedtaxallocation(model, max(xᶜ, zero(xᶜ)), max(vᵈ, zero(vᵈ)), max(vᶜ, zero(vᶜ)), q, zero(q))
     r = model.household.r
-    SA.SVector(a.investment, r * q - a.p, r * vᵈ - a.profit, r * vᶜ - cleanprofit(a.p, xᶜ, a.investment, model.clean))
+    SA.SVector(a.investment, r * q - a.pᶜ, r * vᵈ - a.profit, r * vᶜ - cleanprofit(a.pᶜ, xᶜ, a.investment, model.clean))
 end
 
 "Trace the investing no-policy stable path backwards to xᶜ₀; return (trace, initial time, steady state)."
@@ -15,7 +15,7 @@ function solvenopolicy(model::AbstractModel, xᶜ₀; horizon=10_000.0, displace
     r, ξ, c = model.household.r, model.clean.ξ, model.clean.c
     ∂w, ∂p, ∂π = committedderivatives(model, reference, zero(r), zero(r))
     # Positive-investment Jacobian in (xᶜ,q,vᵈ,vᶜ), including price and collateral effects.
-    jacobian = [0 inv(ξ) 0 0; -∂p[1] r -∂p[2] -∂p[3]; -∂π[1] 0 r-∂π[2] -∂π[3]; -reference.p-reference.xᶜ*∂p[1] c/ξ -reference.xᶜ*∂p[2] r-reference.xᶜ*∂p[3]]
+    jacobian = [0 inv(ξ) 0 0; -∂p[1] r -∂p[2] -∂p[3]; -∂π[1] 0 r-∂π[2] -∂π[3]; -reference.pᶜ-reference.xᶜ*∂p[1] c/ξ -reference.xᶜ*∂p[2] r-reference.xᶜ*∂p[3]]
     eigensystem = LA.eigen(jacobian)
     stable = findall(λ -> isreal(λ) && real(λ) < 0, eigensystem.values)
     if length(stable) != 1

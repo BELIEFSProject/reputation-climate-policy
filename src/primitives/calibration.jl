@@ -7,7 +7,10 @@ Base.@kwdef struct Calibration{T <: Real}
     A::T = 1.0
     α::T = 0.30
     ρ::T = -0.50
+    αᵉ::T = 0.50 # Dirty share in the normalised energy CES.
+    ρᵉ::T = 0.50 # Energy elasticity is 1/(1-ρᵉ); ρᵉ=1, αᵉ=1/2 recovers xᵈ+xᶜ.
     γ::T = 0.08
+    κτ::T = 0.10 # Private implementation cost κτ*τ²/2, common to both governments.
     τ̄::T = 0.25
     κᵇ::T = 1.0
 

@@ -1,0 +1,190 @@
+using Test
+import Roots
+import StaticArrays as SA
+import LinearAlgebra as LA
+import SparseArrays
+import FiniteDiff
+import ForwardDiff
+import ADTypes
+import SciMLBase
+import NonlinearSolve
+import BoundaryValueDiffEq as BVD
+import OrdinaryDiffEq as ODE
+import QuadGK
+import FastClosures: @closure
+import UnPack: @unpack
+
+include("../src/primitives/calibration.jl")
+include("../src/primitives/signal.jl")
+include("../src/primitives/climate.jl")
+include("../src/agents/firm.jl")
+include("../src/agents/households.jl")
+include("../src/agents/energy.jl")
+include("../src/agents/banking.jl")
+include("../src/agents/government.jl")
+include("../src/solve/equilibrium.jl")
+include("../src/solve/model.jl")
+include("../src/solve/committed/solve.jl")
+include("../src/solve/committed/diagnostics.jl")
+include("../src/solve/noncommitted/solve.jl")
+include("../src/solve/nopolicy/solve.jl")
+
+@testset "CES bundle, prices and government implementation cost" begin
+    model = GeneralEquilibriumModel(Calibration())
+    @test model.energy isa CESEnergy
+    @test EnergyAggregate(Calibration(; ρᵉ=1.0)) isa AdditiveEnergy
+    for ρ in (-0.5, 0.0, 0.5, 0.9)
+        energy = CESEnergy(0.5, ρ)
+        inputs = [0.6, 0.8]
+        g = energyaggregate(inputs..., energy)
+        gradient = energymarginals(inputs..., energy)
+        @test LA.dot(gradient, inputs) ≈ g
+        @test energymarginals(inputs..., energy) ≈ ForwardDiff.gradient(x -> energyaggregate(x..., energy), inputs)
+        @test energyhessian(inputs..., energy) ≈ ForwardDiff.hessian(x -> energyaggregate(x..., energy), inputs)
+        @test energyaggregate(0.7, 0.7, energy) ≈ 1.4
+    end
+    for issuance in (0., 0.1, 0.5, 1.)
+        a = committedallocation(model, 0.4, 0.6, 3.0, 4.5, issuance)
+        @test a.x ≈ energyaggregate(a.xᵈ, a.xᶜ, model.energy)
+        @test a.p * a.x ≈ a.pᵈ * a.xᵈ + a.pᶜ * a.xᶜ
+        @test a.xᵈ ≈ dirtyoutput(a.pᵈ, a.τ, model.dirty)
+        @test a.τ ≈ permitprice(issuance, a.pᵈ, model.dirty)
+        @test a.payoff ≈ a.welfare - model.government.κτ * a.τ^2 / 2
+        @test a.L <= a.L̄ + 1e-10
+    end
+    reference = committedstationary(model, 0.03)
+    @test reference.x ≈ energyaggregate(reference.xᵈ, reference.xᶜ, model.energy)
+    @test reference.pᶜ ≈ model.household.r * model.clean.c
+    @test reference.vᵈ ≈ reference.profit / model.household.r
+    @test reference.vᶜ ≈ reference.q * reference.xᶜ
+end
+
+@testset "Costly hidden implementation and regular policy" begin
+    model = GeneralEquilibriumModel(Calibration())
+    for φ in (0.1, 0.5, 0.9), derivative in (0.2, 1.0, 3.0)
+        τᶜ = 0.2
+        τ = noncommittedlevy(φ, τᶜ, derivative, model.government, model.signal)
+        σφ = beliefdiffusion(φ, τᶜ, τ, model.signal)
+        @test 0 < τ < τᶜ
+        @test model.government.κτ * τ ≈ model.signal.ϵ / model.signal.σ * σφ * derivative
+        hamiltonian = hidden -> -policycost(hidden, model.government) + model.signal.ϵ / model.signal.σ * σφ * hidden * derivative
+        @test all(hamiltonian(τ) >= hamiltonian(hidden) - 1e-12 for hidden in range(0., τᶜ; length=21))
+    end
+    @test noncommittedlevy(0., 0.2, 1., model.government, model.signal) == 0
+    @test noncommittedlevy(1., 0.2, 1., model.government, model.signal) == 0
+    @test noncommittedlevy(0.5, 0.2, -1., model.government, model.signal) == 0
+    grid = NonCommittedGrid(; beliefs=5, capacities=9)
+    pooling = evaluatenoncommitted(model, 0.1, fill(0.1, 5, 9); grid, verbose=false)
+    @test maximum(pooling.residuals) <= 1e-8
+    @test maximum(pooling.gain) > 1e-5
+    @test pooling.gain[1, :] ≈ map(a -> policycost(a.τⁿᶜ, model.government), pooling.allocations[1, :])
+    @test maximum(a -> abs(a.allocation.pᵈ - a.allocation.pᶜ), pooling.allocations) > 0.01
+end
+
+@testset "CES implicit derivatives and stationary tail" begin
+    model = GeneralEquilibriumModel(Calibration())
+    inputs = [0.4, 0.6, 3.0, 0.1]
+    a = committedallocation(model, inputs[1], inputs[2], inputs[3], 4.5, inputs[4])
+    ∂w, ∂p, ∂π = committedderivatives(model, a, 0., 0.)
+    for j in 1:4
+        left, right = copy(inputs), copy(inputs)
+        left[j] -= 1e-5
+        right[j] += 1e-5
+        al = committedallocation(model, left[1], left[2], left[3], 4.5, left[4])
+        ar = committedallocation(model, right[1], right[2], right[3], 4.5, right[4])
+        @test ∂w[j] ≈ (ar.payoff - al.payoff) / 2e-5 rtol=2e-4 atol=1e-7
+        @test ∂p[j] ≈ (ar.pᶜ - al.pᶜ) / 2e-5 rtol=2e-4 atol=1e-7
+        @test ∂π[j] ≈ (ar.profit - al.profit) / 2e-5 rtol=2e-4 atol=1e-7
+    end
+    reference = committedstationary(model, 0.03)
+    inputs = [reference.xᶜ, reference.vᵈ, reference.q]
+    tail, ∂f, ∂g, ∂τ = committedtail(model, inputs...)
+    @test tail.pᶜ ≈ model.household.r * inputs[3]
+    for j in 1:3
+        left, right = copy(inputs), copy(inputs)
+        left[j] -= 1e-5
+        right[j] += 1e-5
+        al, ar = first(committedtail(model, left...)), first(committedtail(model, right...))
+        @test ∂g[j] ≈ (ar.payoff - al.payoff) / (2e-5 * model.household.r) rtol=3e-4 atol=1e-6
+        @test ∂τ[j] ≈ (ar.τ - al.τ) / 2e-5 rtol=3e-4 atol=1e-6
+        numerical = (right[2] - ar.profit / model.household.r - left[2] + al.profit / model.household.r) / 2e-5
+        @test ∂f[j] ≈ numerical rtol=3e-4 atol=1e-6
+    end
+end
+
+@testset "CES issuance search across credit branches" begin
+    model = GeneralEquilibriumModel(Calibration())
+    for xᶜ in (0.4, 0.6, 0.8), vᵈ in (0.4, 0.8, 1.2), λq in (0., 0.5), λvᵈ in (0., 0.3)
+        vᶜ, q = model.clean.c * xᶜ, model.clean.c + 1
+        selected = first(committedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, zero(q)))
+        hamiltonian = a -> a.payoff - λq * a.pᶜ - λvᵈ * a.profit
+        alternatives = map(a -> committedallocation(model, xᶜ, vᵈ, vᶜ, q, a), range(0., model.dirty.η * model.dirty.kᵈ; length=65))
+        @test hamiltonian(selected) >= maximum(hamiltonian, alternatives) - 1e-10
+    end
+end
+
+@testset "Common monotone government stencil under hidden deviations" begin
+    model = GeneralEquilibriumModel(Calibration())
+    grid = NonCommittedGrid(; beliefs=5, capacities=9)
+    nodes = length(grid.φ) * length(grid.xᶜ)
+    values = hcat(fill(4.5, nodes), fill(0.6, nodes), model.clean.c .* repeat(grid.xᶜ; inner=length(grid.φ)))
+    allocations = noncommittedallocations(model, grid, values, 0.1, fill(0.4, length(grid.φ), length(grid.xᶜ)); levyratio=true)
+    operators = map(measure -> noncommittedgenerator(model, grid, allocations; measure), (:noncommitted, :departure, :deviation))
+    for operator in operators
+        @test maximum(abs, operator * ones(nodes)) <= 1e-12
+        offdiagonal = operator - LA.Diagonal(LA.diag(operator))
+        @test minimum(offdiagonal) >= -1e-12
+    end
+    u = [φ^2 + xᶜ for φ in grid.φ, xᶜ in grid.xᶜ]
+    gains = hiddenpolicygains(model, grid, allocations, u)
+    savedcost = map(a -> policycost(a.τⁿᶜ, model.government), allocations)
+    departuregain = reshape((operators[2] - operators[1]) * vec(u), size(u)) + savedcost
+    poolinggain = reshape((operators[3] - operators[1]) * vec(u), size(u)) + savedcost - map(a -> policycost(a.τᶜ, model.government), allocations)
+    @test gains[1] ≈ departuregain atol=1e-12
+    @test gains[2][2:end-1, :] ≈ poolinggain[2:end-1, :] atol=1e-12
+end
+
+@testset "CES stationary policy and zero-reputation boundary" begin
+    model = GeneralEquilibriumModel(Calibration())
+    grid = NonCommittedGrid(; beliefs=13, capacities=25)
+    candidate = solvestationarynoncommitted(model, 0.1; grid, initial=0.5, verbose=false)
+    @test candidate.converged
+    @test SciMLBase.successful_retcode(candidate.solution)
+    @test maximum(candidate.residuals) <= 1e-7
+    @test maximum(candidate.evaluation.gain) <= 1e-7
+    @test maximum(abs, candidate.ratio[1, :]) <= 1e-7
+    @test maximum(abs, candidate.ratio[end, :]) <= 1e-7
+    @test maximum(a -> a.τⁿᶜ, candidate.evaluation.allocations[1, :]) <= 1e-7
+    @test maximum(a -> a.τⁿᶜ, candidate.evaluation.allocations[end, :]) <= 1e-7
+    @test maximum(a -> a.allocation.investment, candidate.evaluation.allocations[:, end]) <= 1e-7
+    @test maximum(candidate.evaluation.q .* transpose(grid.xᶜ) - candidate.evaluation.vᶜ) <= 1e-7
+
+    # At φ=0 the private PDEs reduce to the autonomous zero-policy stable path.
+    trace, origin, steady = solvenopolicy(model, first(grid.xᶜ))
+    @test SciMLBase.successful_retcode(trace)
+    @test last(trace.u)[1] ≈ first(grid.xᶜ) atol=1e-9
+    investing = findall(<(steady[1]), grid.xᶜ)
+    privatevalues = map(investing) do j
+        t = j == 1 ? origin : Roots.find_zero(t -> trace(t)[1] - grid.xᶜ[j], (origin, zero(origin)), Roots.Bisection())
+        SA.SVector{3}(trace(t)[2:4])
+    end
+    errors = map(eachindex(investing)) do k
+        j = investing[k]
+        (SA.SVector(candidate.evaluation.q[1, j], candidate.evaluation.vᵈ[1, j], candidate.evaluation.vᶜ[1, j]) - privatevalues[k]) ./ max.(abs.(privatevalues[k]), one(eltype(steady)))
+    end
+    boundaryerror = maximum(x -> maximum(abs, x), errors)
+    boundaryerrors = map((2, 4)) do refinement
+        refinedgrid = NonCommittedGrid(; beliefs=3, capacities=refinement * (length(grid.xᶜ) - 1) + 1, lower=first(grid.xᶜ), upper=last(grid.xᶜ))
+        upper = model.dirty.η * model.dirty.kᵈ
+        autonomous = evaluatenoncommitted(model, upper, fill(upper, length(refinedgrid.φ), length(refinedgrid.xᶜ)); grid=refinedgrid, verbose=false)
+        refinederrors = map(eachindex(investing)) do k
+            j = refinement * (investing[k] - 1) + 1
+            (SA.SVector(autonomous.q[1, j], autonomous.vᵈ[1, j], autonomous.vᶜ[1, j]) - privatevalues[k]) ./ max.(abs.(privatevalues[k]), one(eltype(steady)))
+        end
+        maximum(x -> maximum(abs, x), refinederrors)
+    end
+    @info "CES stationary validation" residual=maximum(candidate.residuals) hiddengain=maximum(candidate.evaluation.gain) boundaryerrors=(boundaryerror, boundaryerrors...)
+    @test boundaryerrors[1] < boundaryerror
+    @test boundaryerrors[2] < boundaryerrors[1]
+    @test boundaryerrors[2] < 0.1
+end
