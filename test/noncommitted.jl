@@ -97,7 +97,7 @@ end
     @test all(==(:pooling), results[1].regions[2:end-1, :])
     @test all(a -> iszero(a.σφ), results[1].evaluation.allocations)
     # Weak pooling is accepted without imposing a sign restriction on the reputation derivative.
-    @test maximum(abs, results[2].evaluation.∂φu) > 1e-3
+    @test maximum(abs, results[2].evaluation.∂u) > 1e-3
     restart = solvenoncommitted(model, aᶜ, grid, results[1]; verbose=false)
     @test restart.iterations == 1
     @test restart.aⁿᶜ == results[1].aⁿᶜ

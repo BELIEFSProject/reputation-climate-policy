@@ -17,21 +17,21 @@ function policycomplementarity(evaluation)
 end
 
 function policyregions(evaluation; tolerance=1e-6)
-    regions = fill(:absorbing, size(evaluation.u))
+    regions = fill(:boundary, size(evaluation.u))
     for j in axes(regions, 2), i in 2:size(regions, 1)-1
         a = evaluation.allocations[i, j]
         ratio = iszero(a.τᶜ) ? zero(a.τᶜ) : a.τⁿᶜ / a.τᶜ
-        regions[i, j] = iszero(a.τᶜ) ? :uninformative : ratio <= tolerance ? :departure : 1 - ratio <= tolerance ? :pooling : :interior
+        regions[i, j] = iszero(a.τᶜ) ? :uninformative : ratio ≤ tolerance ? :departure : 1 - ratio ≤ tolerance ? :pooling : :interior
     end
     regions
 end
 
-solvenoncommitted(model::AbstractModel, aᶜ, grid::NonCommittedGrid, initial; kwargs...) = solvenoncommitted(model.government, model, aᶜ, grid, initial; kwargs...)
-solvenoncommitted(model::AbstractModel, aᶜ, grid::NonCommittedGrid, initial, guess::NonCommittedEvaluation; kwargs...) = solvenoncommitted(model.government, model, aᶜ, grid, initial, guess; kwargs...)
-solvenoncommitted(model::AbstractModel, aᶜ, grid::NonCommittedGrid, guess::NonCommittedSolution; kwargs...) = solvenoncommitted(model.government, model, aᶜ, grid, guess; kwargs...)
+solvenoncommitted(model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, initial; kwargs...) = solvenoncommitted(model.government, model, aᶜ, grid, initial; kwargs...)
+solvenoncommitted(model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, initial, guess::NonCommittedEvaluation; kwargs...) = solvenoncommitted(model.government, model, aᶜ, grid, initial, guess; kwargs...)
+solvenoncommitted(model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, guess::NonCommittedSolution; kwargs...) = solvenoncommitted(model.government, model, aᶜ, grid, guess; kwargs...)
 solvenoncommitted(government::CostlessGovernment, model::AbstractModel, aᶜ, grid::NonCommittedGrid, guess::NonCommittedSolution; kwargs...) = solvenoncommitted(government, model, aᶜ, grid, guess.aⁿᶜ, guess.evaluation; kwargs...)
 
-function solvenoncommitted(government::Government, model::AbstractModel, aᶜ, grid::NonCommittedGrid, guess::NonCommittedSolution; kwargs...)
+function solvenoncommitted(government::Government, model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, guess::NonCommittedSolution; kwargs...)
     ratio = map(a -> iszero(a.τᶜ) ? zero(a.τᶜ) : a.τⁿᶜ / a.τᶜ, guess.evaluation.allocations)
     solvenoncommitted(government, model, aᶜ, grid, ratio, guess.evaluation; kwargs...)
 end
@@ -48,12 +48,12 @@ noncommittedratio(::Val{:departure}, aᶜ) = zero(aᶜ)
 noncommittedratio(::Val{:pooling}, aᶜ) = one(aᶜ)
 
 "Regular policy equilibrium; initial specifies the conjectured levy ratio."
-function solvenoncommitted(government::Government, model::AbstractModel, aᶜ, grid::NonCommittedGrid, initial; kwargs...)
+function solvenoncommitted(government::Government, model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, initial; kwargs...)
     candidate = solvestationarynoncommitted(government, model, aᶜ, grid, noncommittedratio(initial, aᶜ); kwargs...)
     noncommittedsolution(candidate, model, aᶜ, grid)
 end
 
-function solvenoncommitted(government::Government, model::AbstractModel, aᶜ, grid::NonCommittedGrid, initial, guess::NonCommittedEvaluation; kwargs...)
+function solvenoncommitted(government::Government, model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, initial, guess::NonCommittedEvaluation; kwargs...)
     candidate = solvestationarynoncommitted(government, model, aᶜ, grid, noncommittedratio(initial, aᶜ), guess; kwargs...)
     noncommittedsolution(candidate, model, aᶜ, grid)
 end
@@ -62,7 +62,7 @@ function noncommittedsolution(candidate, model, aᶜ, grid)
     evaluation = candidate.evaluation
     policy = map(CartesianIndices(candidate.ratio)) do index
         i, j = Tuple(index)
-        φ = grid.φ[i]
+        φ = allocationbelief(grid, i)
         isone(φ) ? model.dirty.η * model.dirty.kᵈ : clamp((evaluation.allocations[i, j].allocation.a - φ * aᶜ) / (1 - φ), aᶜ, model.dirty.η * model.dirty.kᵈ)
     end
     NonCommittedSolution(policy, evaluation, candidate.closure, candidate.regions, candidate.solution.stats.nsteps)
@@ -93,18 +93,18 @@ function solvenoncommitted(government::CostlessGovernment, model::AbstractModel,
         if verbose
             @info "Non-committed policy consistency" iteration valuations=maximum(evaluation.residuals) gain=gap complementarity=residual
         end
-        if gap <= tolerance && residual <= tolerance
+        if gap ≤ tolerance && residual ≤ tolerance
             return NonCommittedSolution(policy, evaluation, complementarity, policyregions(evaluation), iteration)
         end
         departure, pooling, neutral = hiddenpolicygains(model, grid, evaluation.allocations, evaluation.u)
         previous = copy(policy)
         for j in axes(policy, 2), i in 2:size(policy, 1)-1
-            if evaluation.gain[i, j] <= tolerance && abs(complementarity[i, j]) <= tolerance
+            if evaluation.gain[i, j] ≤ tolerance && abs(complementarity[i, j]) ≤ tolerance
                 continue
             end
             # A zero-drift optimum is consistent with pooling, unless the value is flat.
             target = departure[i, j] > max(pooling[i, j], neutral[i, j]) ? upper : aᶜ
-            if evaluation.gain[i, j] <= tolerance
+            if evaluation.gain[i, j] ≤ tolerance
                 target = evaluation.u[i, j] > evaluation.u[i - 1, j] ? aᶜ : upper
             end
             policy[i, j] = policyrelaxation == 1 ? target : clamp(policy[i, j] + policyrelaxation * (target - policy[i, j]), aᶜ, upper)

@@ -1,9 +1,40 @@
-struct NonCommittedGrid{T, TP <: AbstractVector{T}, TX <: AbstractVector{T}}
+abstract type AbstractNonCommittedGrid end
+
+struct NonCommittedGrid{T, TP <: AbstractVector{T}, TX <: AbstractVector{T}} <: AbstractNonCommittedGrid
     φ::TP
     xᶜ::TX
 end
 
-Base.size(grid::NonCommittedGrid) = (length(grid.φ), length(grid.xᶜ))
+"Uniform log-odds and capacity grid; outer rows match the known-type continuations."
+struct LogitGrid{T, TM <: AbstractVector{T}, TX <: AbstractVector{T}} <: AbstractNonCommittedGrid
+    m::TM
+    xᶜ::TX
+end
+
+beliefnodes(grid::NonCommittedGrid) = grid.φ
+beliefnodes(grid::LogitGrid) = grid.m
+beliefname(::NonCommittedGrid) = "φ"
+beliefname(::LogitGrid) = "m"
+Base.size(grid::AbstractNonCommittedGrid) = (length(beliefnodes(grid)), length(grid.xᶜ))
+
+function logistic(m)
+    if m < zero(m)
+        weight = exp(m)
+        return weight / (one(m) + weight)
+    end
+    inv(one(m) + exp(-m))
+end
+
+belief(grid::NonCommittedGrid, i) = grid.φ[i]
+belief(grid::LogitGrid, i) = logistic(grid.m[i])
+allocationbelief(grid::NonCommittedGrid, i) = belief(grid, i)
+
+"Outer logit rows match known-type continuations; interior allocations use the finite posterior."
+function allocationbelief(grid::LogitGrid, i)
+    i == 1 && return zero(eltype(grid.m))
+    i == length(grid.m) && return one(eltype(grid.m))
+    belief(grid, i)
+end
 
 struct NonCommittedAllocation{T, A}
     allocation::A
@@ -21,7 +52,7 @@ struct FullDepartureSolution{T, G, A}
     vᶜ::Matrix{T}
     u::Matrix{T}
     allocations::Matrix{A}
-    ∂φu::Matrix{T}
+    ∂u::Matrix{T} # Derivative in the grid coordinate: φ or m.
     gain::Matrix{T}
     residuals::SA.SVector{4, T}
     iterations::Int
@@ -58,7 +89,7 @@ struct NonCommittedStationarySolution{P, E, A, R, S}
     converged::Bool
 end
 
-"One implicit backward calendar-time step, with the next normalised values held fixed."
+"One implicit valuation step, with the next normalised values held fixed."
 struct NonCommittedTimeParameters{P, A, T}
     parameters::P
     next::A

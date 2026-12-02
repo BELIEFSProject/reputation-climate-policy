@@ -29,12 +29,34 @@ end
 
 noncommittedallocations(model, grid, values, aᶜ, policy) = noncommittedallocations(noncommittedallocation, model, grid, values, aᶜ, policy)
 
+"Interpolate a supplied path guess in posterior probability, retaining its capacity nodes and using flat tail extrapolation."
+function noncommittedguess!(initial, grid::AbstractNonCommittedGrid, φ, values)
+    beliefs, capacities = size(grid)
+    @inbounds for j in 1:capacities, i in 1:beliefs
+        posterior = clamp(allocationbelief(grid, i), first(φ), last(φ))
+        left = clamp(searchsortedlast(φ, posterior), 1, length(φ) - 1)
+        weight = (posterior - φ[left]) / (φ[left + 1] - φ[left])
+        k = i + (j - 1) * beliefs
+        node = left + (j - 1) * length(φ)
+        for field in axes(values, 2)
+            initial[k, field] = (1 - weight) * values[node, field] + weight * values[node + 1, field]
+        end
+    end
+    initial
+end
+
+function noncommittedguess(grid::AbstractNonCommittedGrid, φ, values::AbstractMatrix)
+    T = promote_type(eltype(values), eltype(φ), eltype(beliefnodes(grid)))
+    initial = Matrix{T}(undef, prod(size(grid)), size(values, 2))
+    noncommittedguess!(initial, grid, φ, values)
+end
+
 function noncommittedallocations(allocation::F, model, grid, values, aᶜ, policy) where F
-    beliefs = length(grid.φ)
+    beliefs = size(grid)[1]
     map(CartesianIndices(size(grid))) do index
         i, j = Tuple(index)
         k = i + (j - 1) * beliefs
-        allocation(model, grid.φ[i], grid.xᶜ[j], values[k, 2], values[k, 3], values[k, 1], aᶜ, policy[i, j])
+        allocation(model, allocationbelief(grid, i), grid.xᶜ[j], values[k, 2], values[k, 3], values[k, 1], aᶜ, policy[i, j])
     end
 end
 
@@ -42,7 +64,7 @@ function noncommittedallocations!(allocations, allocation::F, model, grid, value
     beliefs, capacities = size(grid)
     @inbounds for j in 1:capacities, i in 1:beliefs
         k = i + (j - 1) * beliefs
-        allocations[i, j] = allocation(model, grid.φ[i], grid.xᶜ[j], values[k, 2], values[k, 3], values[k, 1], aᶜ, policy[i, j])
+        allocations[i, j] = allocation(model, allocationbelief(grid, i), grid.xᶜ[j], values[k, 2], values[k, 3], values[k, 1], aᶜ, policy[i, j])
     end
     allocations
 end

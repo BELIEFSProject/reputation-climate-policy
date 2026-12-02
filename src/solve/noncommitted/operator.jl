@@ -28,15 +28,49 @@ end
 
 noncommittedgenerator(model, grid, allocations) = noncommittedgenerator(Val(:public), model, grid, allocations)
 
+beliefstencil(::NonCommittedGrid, government, measure, a, step, signal, i) = beliefstencil(government, measure, a, step, signal)
+levyloading(::NonCommittedGrid, a, signal) = signal.ϵ / signal.σ * a.σφ
+levyloading(::LogitGrid, a, signal) = (signal.ϵ / signal.σ)^2 * (a.τᶜ - a.τⁿᶜ)
+
+"The public log odds have Itô drift (φ-1/2)σm² although φ itself is a martingale."
+function beliefstencil(grid::LogitGrid, ::AbstractGovernment, ::Val{:public}, a, step, signal, i)
+    (i == 1 || i == length(grid.m)) && return zero(a.τᶜ), zero(a.τᶜ)
+    σm = signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ)
+    drift = (belief(grid, i) - one(σm) / 2) * σm^2
+    diffusion = σm^2 / (2step^2)
+    diffusion + max(-drift, zero(drift)) / step, diffusion + max(drift, zero(drift)) / step
+end
+
+logitdrift(::Val{:noncommitted}, a, signal) = -(signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ))^2 / 2
+logitdrift(::Val{:departure}, a, signal) = -(signal.ϵ / signal.σ)^2 * (a.τᶜ - a.τⁿᶜ) * (a.τᶜ + a.τⁿᶜ) / 2
+logitdrift(::Val{:deviation}, a, signal) = (signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ))^2 / 2
+
+"A hidden levy changes upward logit rates; the midpoint drift and physical volatility remain frozen."
+function beliefstencil(grid::LogitGrid, ::Government, measure::Union{Val{:noncommitted}, Val{:departure}, Val{:deviation}}, a, step, signal, i)
+    (i == 1 || i == length(grid.m)) && return zero(a.τᶜ), zero(a.τᶜ)
+    σm = signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ)
+    downward = levyloading(grid, a, signal) * (a.τᶜ + a.τⁿᶜ) / 2
+    diffusion = σm^2 / (2step^2)
+    diffusion + downward / step, diffusion + (downward + logitdrift(measure, a, signal)) / step
+end
+
+noncommittedlevy(grid::NonCommittedGrid, i, τᶜ, derivative, government::Government, signal) = noncommittedlevy(belief(grid, i), τᶜ, derivative, government, signal)
+
+function noncommittedlevy(::LogitGrid, i, τᶜ, derivative, government::Government, signal)
+    (iszero(τᶜ) || derivative <= zero(derivative)) && return zero(τᶜ + derivative)
+    weight = (signal.ϵ / signal.σ)^2 * derivative
+    weight * τᶜ / (government.κτ + weight)
+end
+
 "Monotone state generator for valuation measures and frozen hidden deviations."
 function noncommittedgenerator(measure::Val, model, grid, allocations)
-    T = promote_type(eltype(grid.φ), typeof(first(allocations).σφ), typeof(first(allocations).allocation.investment))
+    T = promote_type(eltype(beliefnodes(grid)), typeof(first(allocations).σφ), typeof(first(allocations).allocation.investment))
     generator = noncommittedgeneratorprototype(grid, T)
     noncommittedgenerator!(generator, measure, model, grid, allocations)
 end
 
 "Fixed sparsity includes zero transition rates, so policy evaluation can overwrite entries in place."
-function noncommittedgeneratorprototype(grid::NonCommittedGrid, ::Type{T}) where T
+function noncommittedgeneratorprototype(grid::AbstractNonCommittedGrid, ::Type{T}) where T
     beliefs, capacities = size(grid)
     nodes = beliefs * capacities
     rows, columns = Int[], Int[]
@@ -64,11 +98,12 @@ end
 
 function noncommittedgenerator!(generator, measure::Val, model, grid, allocations)
     beliefs, capacities = size(grid)
-    Δφ, Δx = grid.φ[2] - grid.φ[1], grid.xᶜ[2] - grid.xᶜ[1]
+    nodes = beliefnodes(grid)
+    step, Δx = nodes[2] - nodes[1], grid.xᶜ[2] - grid.xᶜ[1]
     @inbounds for j in 1:capacities, i in 1:beliefs
         k = i + (j - 1) * beliefs
         a = allocations[i, j]
-        left, right = beliefstencil(model.government, measure, a, Δφ, model.signal)
+        left, right = beliefstencil(grid, model.government, measure, a, step, model.signal, i)
         left = i > 1 ? left : zero(left)
         right = i < beliefs ? right : zero(right)
         # The upper capacity boundary is a no-investment region, checked after convergence.
@@ -120,33 +155,34 @@ end
 function hiddenpolicygains(government::Government, model, grid, allocations, u)
     departure, pooling, interior = zero(u), zero(u), zero(u)
     beliefs, capacities = size(u)
-    Δφ = grid.φ[2] - grid.φ[1]
+    nodes = beliefnodes(grid)
+    step = nodes[2] - nodes[1]
     for j in 1:capacities, i in 2:beliefs-1
         a = allocations[i, j]
-        derivative = (u[i + 1, j] - u[i, j]) / Δφ
-        baseline = a.bφ * derivative
+        derivative = (u[i + 1, j] - u[i, j]) / step
+        loading = levyloading(grid, a, model.signal)
         gain = @closure τ -> begin
-            drift = beliefdrift(τ, a.allocation.τ, a.σφ, model.signal)
-            drift * derivative - baseline + policycost(a.τⁿᶜ, government) - policycost(τ, government)
+            loading * (τ - a.τⁿᶜ) * derivative + policycost(a.τⁿᶜ, government) - policycost(τ, government)
         end
         departure[i, j] = gain(zero(a.τᶜ))
         pooling[i, j] = gain(a.τᶜ)
-        coefficient = model.signal.ϵ / model.signal.σ * a.σφ / government.κτ
+        coefficient = loading / government.κτ
         vertex = clamp(coefficient * derivative, zero(a.τᶜ), a.τᶜ)
         interior[i, j] = gain(vertex)
     end
-    # At absorbing beliefs zero levy saves the entire private cost.
+    # In the known-type outer continuations zero levy saves the entire private cost.
     departure[1, :] .= map(a -> policycost(a.τⁿᶜ, government), view(allocations, 1, :))
     departure[end, :] .= map(a -> policycost(a.τⁿᶜ, government), view(allocations, beliefs, :))
     departure, pooling, interior
 end
 
-"Forward derivative for the upward controlled transition; endpoint beliefs remain absorbing."
+"Forward derivative for the upward controlled transition in the chosen coordinate."
 function beliefderivative(::Government, values, grid)
     derivative = similar(values)
-    Δφ = grid.φ[2] - grid.φ[1]
-    derivative[1:end-1, :] .= (view(values, 2:size(values, 1), :) .- view(values, 1:size(values, 1)-1, :)) ./ Δφ
-    derivative[end, :] .= (values[end, :] .- values[end - 1, :]) ./ Δφ
+    nodes = beliefnodes(grid)
+    step = nodes[2] - nodes[1]
+    derivative[1:end-1, :] .= (view(values, 2:size(values, 1), :) .- view(values, 1:size(values, 1)-1, :)) ./ step
+    derivative[end, :] .= (values[end, :] .- values[end - 1, :]) ./ step
     derivative
 end
 

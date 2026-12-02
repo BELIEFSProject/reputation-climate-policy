@@ -1,8 +1,8 @@
-evaluatenoncommitted(model::AbstractModel, aᶜ, policy, grid::NonCommittedGrid; kwargs...) = evaluatenoncommitted(noncommittedallocation, model, aᶜ, policy, grid; kwargs...)
-evaluatenoncommitted(model::AbstractModel, aᶜ, policy, grid::NonCommittedGrid, guess::NonCommittedEvaluation; kwargs...) = evaluatenoncommitted(noncommittedallocation, model, aᶜ, policy, grid, guess; kwargs...)
+evaluatenoncommitted(model::AbstractModel, aᶜ, policy, grid::AbstractNonCommittedGrid; kwargs...) = evaluatenoncommitted(noncommittedallocation, model, aᶜ, policy, grid; kwargs...)
+evaluatenoncommitted(model::AbstractModel, aᶜ, policy, grid::AbstractNonCommittedGrid, guess::NonCommittedEvaluation; kwargs...) = evaluatenoncommitted(noncommittedallocation, model, aᶜ, policy, grid, guess; kwargs...)
 
-function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ, grid::NonCommittedGrid; kwargs...) where F
-    T = promote_type(eltype(grid.φ), typeof(model.household.r), typeof(aᶜ))
+function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ, grid::AbstractNonCommittedGrid; kwargs...) where F
+    T = promote_type(eltype(beliefnodes(grid)), typeof(model.household.r), typeof(aᶜ))
     r = model.household.r
     beliefs, capacities = size(grid)
     values = zeros(T, beliefs * capacities, 3)
@@ -12,13 +12,13 @@ function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ
     evaluatenoncommitted(allocation, model, aᶜ, aⁿᶜ, grid, values; kwargs...)
 end
 
-function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ, grid::NonCommittedGrid, guess::NonCommittedEvaluation; kwargs...) where F
+function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ, grid::AbstractNonCommittedGrid, guess::NonCommittedEvaluation; kwargs...) where F
     values = hcat(vec(guess.q), vec(guess.vᵈ), vec(guess.vᶜ))
     evaluatenoncommitted(allocation, model, aᶜ, aⁿᶜ, grid, values; kwargs...)
 end
 
 "Evaluate a stationary issuance conjecture, without changing the government's policy."
-function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ, grid::NonCommittedGrid, values::AbstractMatrix; tolerance=1e-8, maxiters=1000, relaxation=0.25, verbose=true) where F
+function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ, grid::AbstractNonCommittedGrid, values::AbstractMatrix; tolerance=1e-8, maxiters=1000, relaxation=0.25, verbose=true) where F
     T, r = eltype(values), model.household.r
     beliefs, capacities = size(grid)
     allocations = noncommittedallocations(allocation, model, grid, values, aᶜ, aⁿᶜ)
@@ -82,12 +82,12 @@ function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ
 end
 
 "Evaluate the stationary full-departure benchmark using the shared policy evaluator."
-function solvefulldeparture(model::AbstractModel, aᶜ, grid::NonCommittedGrid; kwargs...)
+function solvefulldeparture(model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid; kwargs...)
     policy = fill(model.dirty.η * model.dirty.kᵈ, size(grid))
     evaluatenoncommitted(model, aᶜ, policy, grid; kwargs...)
 end
 
-function solvefulldeparture(model::AbstractModel, aᶜ, grid::NonCommittedGrid, guess::NonCommittedEvaluation; kwargs...)
+function solvefulldeparture(model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, guess::NonCommittedEvaluation; kwargs...)
     policy = fill(model.dirty.η * model.dirty.kᵈ, size(grid))
     evaluatenoncommitted(model, aᶜ, policy, grid, guess; kwargs...)
 end

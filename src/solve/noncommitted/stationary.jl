@@ -7,8 +7,8 @@ function stationaryallocations(values, parameters::NonCommittedStationaryParamet
     model, grid = parameters.model, parameters.grid
     map(CartesianIndices(parameters.singular)) do index
         i, j = Tuple(index)
-        k = i + (j - 1) * length(grid.φ)
-        noncommittedtaxallocation(model, grid.φ[i], grid.xᶜ[j], values[k, 2], values[k, 3], values[k, 1], parameters.aᶜ, values[k, 5])
+        k = i + (j - 1) * size(grid)[1]
+        noncommittedtaxallocation(model, allocationbelief(grid, i), grid.xᶜ[j], values[k, 2], values[k, 3], values[k, 1], parameters.aᶜ, values[k, 5])
     end
 end
 
@@ -23,22 +23,23 @@ function stationaryresidual!(residual, state, parameters::NonCommittedStationary
     beliefs, capacities = size(grid)
     nodes = beliefs * capacities
     r = model.household.r
-    Δφ, Δx = grid.φ[2] - grid.φ[1], grid.xᶜ[2] - grid.xᶜ[1]
+    coordinates = beliefnodes(grid)
+    step, Δx = coordinates[2] - coordinates[1], grid.xᶜ[2] - grid.xᶜ[1]
     @inbounds for j in 1:capacities, i in 1:beliefs
         k = i + (j - 1) * beliefs
         current = stationaryvalue(state, k, grid.xᶜ[j], scale, nodes)
         left = i > 1 ? stationaryvalue(state, k - 1, grid.xᶜ[j], scale, nodes) : current
         right = i < beliefs ? stationaryvalue(state, k + 1, grid.xᶜ[j], scale, nodes) : current
         higher = j < capacities ? stationaryvalue(state, k + beliefs, grid.xᶜ[j + 1], scale, nodes) : current
-        a = noncommittedtaxallocation(model, grid.φ[i], grid.xᶜ[j], current[2], state[k + 2nodes] * scale[3], current[1], parameters.aᶜ, state[k + 4nodes] * scale[5])
+        a = noncommittedtaxallocation(model, allocationbelief(grid, i), grid.xᶜ[j], current[2], state[k + 2nodes] * scale[3], current[1], parameters.aᶜ, state[k + 4nodes] * scale[5])
         investment = j < capacities ? a.allocation.investment / Δx : zero(a.allocation.investment)
-        diffusion = a.σφ^2 / (2Δφ^2)
-        transport = diffusion * (left + right - 2current) + investment * (higher - current)
+        leftweight, rightweight = beliefstencil(grid, model.government, Val(:public), a, step, model.signal, i)
+        transport = leftweight * (left - current) + rightweight * (right - current) + investment * (higher - current)
         flows = SA.SVector(a.allocation.pᶜ, a.allocation.profit, model.clean.ξ * a.allocation.investment^2 / 2)
         for field in 1:3
             residual[k + (field - 1) * nodes] = (flows[field] + transport[field] - r * current[field]) / (r * scale[field])
         end
-        leftweight, rightweight = beliefstencil(model.government, Val(:noncommitted), a, Δφ, model.signal)
+        leftweight, rightweight = beliefstencil(grid, model.government, Val(:noncommitted), a, step, model.signal, i)
         government = leftweight * (left[4] - current[4]) + rightweight * (right[4] - current[4]) + investment * (higher[4] - current[4])
         residual[k + 3nodes] = (governmentpayoff(a.allocation.welfare, a.τⁿᶜ, model.government) + government - r * current[4]) / (r * scale[4])
         residual[k + 4nodes] = stationarypolicy(model.government, state, a, parameters, i, j)
@@ -55,8 +56,9 @@ end
     if i == 1 || i == beliefs || iszero(a.τᶜ)
         return ratio
     end
-    derivative = (state[k + 1 + 3nodes] * scale[4] - state[k + 3nodes] * scale[4]) / (grid.φ[2] - grid.φ[1])
-    ratio - noncommittedlevy(grid.φ[i], a.τᶜ, derivative, government, model.signal) / a.τᶜ
+    coordinates = beliefnodes(grid)
+    derivative = (state[k + 1 + 3nodes] * scale[4] - state[k + 3nodes] * scale[4]) / (coordinates[2] - coordinates[1])
+    ratio - noncommittedlevy(grid, i, a.τᶜ, derivative, government, model.signal) / a.τᶜ
 end
 
 @inline function stationarypolicy(::CostlessGovernment, state, a, parameters, i, j)
@@ -118,13 +120,35 @@ end
 stationaryratio(initialtaxratio::Real, grid) = fill(float(initialtaxratio), size(grid))
 stationaryratio(initialtaxratio::AbstractMatrix, _) = copy(initialtaxratio)
 
-function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid::NonCommittedGrid, initialtaxratio; kwargs...)
+"Implicit valuation step; next is fixed and the caller specifies calendar time or artificial time."
+function noncommittedresidual!(residual, state, parameters::NonCommittedTimeParameters)
+    stationary = parameters.parameters
+    stationaryresidual!(residual, state, stationary)
+    model, grid, scale = stationary.model, stationary.grid, stationary.scale
+    beliefs, capacities = size(grid)
+    nodes = beliefs * capacities
+    weight = inv(model.household.r * parameters.Δt)
+    @inbounds for k in 1:nodes
+        for field in (1, 2, 4)
+            index = k + (field - 1) * nodes
+            residual[index] += weight * (parameters.next[index] - state[index])
+        end
+        j = (k - 1) ÷ beliefs + 1
+        # The time derivative uses the same installation-option representation vᶜ-qxᶜ as the spatial generator.
+        residual[k + 2nodes] += weight * (parameters.next[k + 2nodes] - state[k + 2nodes] - grid.xᶜ[j] * scale[1] / scale[3] * (parameters.next[k] - state[k]))
+    end
+    nothing
+end
+
+noncommittedjacobian!(jacobian, state, parameters::NonCommittedTimeParameters) = noncommittedjacobian!(noncommittedresidual!, jacobian, state, parameters, parameters.parameters)
+
+function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, initialtaxratio; kwargs...)
     solvestationarynoncommitted(model.government, model, aᶜ, grid, initialtaxratio; kwargs...)
 end
-function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid::NonCommittedGrid, initialtaxratio, guess::NonCommittedEvaluation; kwargs...)
+function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, initialtaxratio, guess::NonCommittedEvaluation; kwargs...)
     solvestationarynoncommitted(model.government, model, aᶜ, grid, initialtaxratio, guess; kwargs...)
 end
-function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid::NonCommittedGrid, guess::NonCommittedStationarySolution; kwargs...)
+function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, guess::NonCommittedStationarySolution; kwargs...)
     solvestationarynoncommitted(model, aᶜ, grid, guess.ratio, guess.evaluation; kwargs...)
 end
 
@@ -133,7 +157,7 @@ function solvestationarynoncommitted(government::CostlessGovernment, model::Abst
     solvestationarynoncommitted(government, model, aᶜ, grid, initialtaxratio, guess; tolerance, kwargs...)
 end
 
-function solvestationarynoncommitted(government::Government, model::AbstractModel, aᶜ, grid::NonCommittedGrid, initialtaxratio; tolerance=1e-7, kwargs...)
+function solvestationarynoncommitted(government::Government, model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, initialtaxratio; tolerance=1e-7, kwargs...)
     guess = solvefulldeparture(model, aᶜ, grid; tolerance=min(tolerance, 1e-8), verbose=false)
     solvestationarynoncommitted(government, model, aᶜ, grid, initialtaxratio, guess; tolerance, kwargs...)
 end
@@ -147,18 +171,19 @@ function solvestationarynoncommitted(::CostlessGovernment, model::AbstractModel,
 end
 
 "Stationary regular policy FOC with a damped policy-evaluation warm start."
-function solvestationarynoncommitted(government::Government, model::AbstractModel, aᶜ, grid::NonCommittedGrid, initialtaxratio, guess::NonCommittedEvaluation; tolerance=1e-7, verbose=true, warmstartiters=200, policyrelaxation=0.1, kwargs...)
+function solvestationarynoncommitted(government::Government, model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, initialtaxratio, guess::NonCommittedEvaluation; tolerance=1e-7, verbose=true, warmstartiters=200, policyrelaxation=0.1, kwargs...)
     ratio = stationaryratio(initialtaxratio, grid)
     ratio[1, :] .= zero(eltype(ratio))
     ratio[end, :] .= zero(eltype(ratio))
-    Δφ = grid.φ[2] - grid.φ[1]
+    coordinates = beliefnodes(grid)
+    step = coordinates[2] - coordinates[1]
     for iteration in 1:warmstartiters
         guess = evaluatenoncommitted(noncommittedtaxallocation, model, aᶜ, ratio, grid, guess; tolerance=min(tolerance, 1e-8), verbose=false)
         proposal = zero(ratio)
         for j in axes(ratio, 2), i in 2:size(ratio, 1)-1
             a = guess.allocations[i, j]
-            derivative = (guess.u[i + 1, j] - guess.u[i, j]) / Δφ
-            proposal[i, j] = iszero(a.τᶜ) ? zero(a.τᶜ) : noncommittedlevy(grid.φ[i], a.τᶜ, derivative, government, model.signal) / a.τᶜ
+            derivative = (guess.u[i + 1, j] - guess.u[i, j]) / step
+            proposal[i, j] = iszero(a.τᶜ) ? zero(a.τᶜ) : noncommittedlevy(grid, i, a.τᶜ, derivative, government, model.signal) / a.τᶜ
         end
         gap = maximum(abs, proposal - ratio)
         ratio .+= policyrelaxation .* (proposal .- ratio)
@@ -175,10 +200,62 @@ stationaryadmissible(::CostlessGovernment, allocations) = all(a -> iszero(a.τ�
 stationaryregions(::Government, evaluation; tolerance) = policyregions(evaluation; tolerance)
 stationaryregions(::CostlessGovernment, evaluation; tolerance) = replace(policyregions(evaluation; tolerance), :interior => :singular)
 
+"Warm the coupled logit equations in artificial time before imposing exact stationarity."
+function solvestationarynoncommitted(government::Government, model::AbstractModel, aᶜ, grid::LogitGrid, initialtaxratio, guess::NonCommittedEvaluation; tolerance=1e-7, verbose=true, warmstartiters=100, warmstartstep=5., maxiters=100, kwargs...)
+    ratio = stationaryratio(initialtaxratio, grid)
+    ratio[1, :] .= zero(eltype(ratio))
+    ratio[end, :] .= zero(eltype(ratio))
+    guess = evaluatenoncommitted(noncommittedtaxallocation, model, aᶜ, ratio, grid, guess; tolerance=min(tolerance, 1e-8), verbose=false)
+    values = hcat(vec(guess.q), vec(guess.vᵈ), vec(guess.vᶜ), vec(guess.u), vec(ratio))
+    scale = SA.SVector(ntuple(j -> max(maximum(abs, view(values, :, j)), one(eltype(values))), 5))
+    stationary = NonCommittedStationaryParameters(model, grid, aᶜ, falses(size(grid)), scale)
+    state = vec(values ./ transpose(scale))
+    next, residual = similar(state), similar(state)
+    nodes = prod(size(grid))
+    lower, upper = fill(-oftype(first(state), Inf), length(state)), fill(oftype(first(state), Inf), length(state))
+    lower[1:3nodes] .= zero(eltype(state))
+    lower[4nodes+1:5nodes] .= zero(eltype(state))
+    upper[4nodes+1:5nodes] .= inv(scale[5])
+    equations = SciMLBase.NonlinearFunction{true}(noncommittedresidual!; jac=noncommittedjacobian!, jac_prototype=stationaryjacobianprototype(stationary))
+    algorithm = NonlinearSolve.BoundedTrustRegion(; autodiff=ADTypes.AutoFiniteDiff(), concrete_jac=true)
+    step = warmstartstep / 32
+    for iteration in 1:warmstartiters
+        copyto!(next, state)
+        # Reject failed implicit steps in artificial time, preserving the previous valuations.
+        parameters = NonCommittedTimeParameters(stationary, next, step)
+        problem = SciMLBase.NonlinearProblem(equations, state, parameters; lb=lower, ub=upper)
+        solution = NonlinearSolve.solve(problem, algorithm; abstol=tolerance, reltol=zero(tolerance), maxiters)
+        for attempt in 1:8
+            SciMLBase.successful_retcode(solution) && break
+            step /= 2
+            copyto!(state, next)
+            parameters = NonCommittedTimeParameters(stationary, next, step)
+            problem = SciMLBase.NonlinearProblem(equations, state, parameters; lb=lower, ub=upper)
+            solution = NonlinearSolve.solve(problem, algorithm; abstol=tolerance, reltol=zero(tolerance), maxiters)
+        end
+        if !SciMLBase.successful_retcode(solution)
+            error("Logit stationary warm start failed at artificial-time step $(iteration): retcode=$(solution.retcode), residual=$(maximum(abs, solution.resid)).")
+        end
+        copyto!(state, solution.u)
+        stationaryresidual!(residual, state, stationary)
+        gap = maximum(abs, residual)
+        if verbose && (iteration == 1 || iteration % 10 == 0)
+            @info "Coupled logit warm start" iteration step residual=gap
+        end
+        gap <= sqrt(tolerance) && break
+        step = min(2step, warmstartstep)
+    end
+    solvestationarynoncommitted(model, aᶜ, grid, stationary.singular, stationaryvalues(state, stationary); tolerance, maxiters, verbose, kwargs...)
+end
+
 "Shared scaled nonlinear solve after government-specific initialisation."
 function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid, singular, ratio, guess; tolerance=1e-7, maxiters=100, verbose=true, check=true)
-    dimensions = size(ratio)
     values = hcat(vec(guess.q), vec(guess.vᵈ), vec(guess.vᶜ), vec(guess.u), vec(ratio))
+    solvestationarynoncommitted(model, aᶜ, grid, singular, values; tolerance, maxiters, verbose, check)
+end
+
+function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid, singular, values::AbstractMatrix; tolerance=1e-7, maxiters=100, verbose=true, check=true)
+    dimensions = size(grid)
     scale = SA.SVector(ntuple(j -> max(maximum(abs, view(values, :, j)), one(eltype(values))), 5))
     parameters = NonCommittedStationaryParameters(model, grid, aᶜ, BitMatrix(singular), scale)
     initialstate = vec(values ./ transpose(scale))

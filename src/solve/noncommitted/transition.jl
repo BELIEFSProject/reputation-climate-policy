@@ -1,31 +1,9 @@
-"Implicit Euler in time to go: the calendar-time derivative is (next-current)/Δt."
-function noncommittedresidual!(residual, state, parameters::NonCommittedTimeParameters)
-    stationary = parameters.parameters
-    stationaryresidual!(residual, state, stationary)
-    model, grid, scale = stationary.model, stationary.grid, stationary.scale
-    beliefs, capacities = size(grid)
-    nodes = beliefs * capacities
-    weight = inv(model.household.r * parameters.Δt)
-    @inbounds for k in 1:nodes
-        for field in (1, 2, 4)
-            index = k + (field - 1) * nodes
-            residual[index] += weight * (parameters.next[index] - state[index])
-        end
-        j = (k - 1) ÷ beliefs + 1
-        # The private generator values the installation option vᶜ-qxᶜ, so its time derivative must use the same representation.
-        residual[k + 2nodes] += weight * (parameters.next[k + 2nodes] - state[k + 2nodes] - grid.xᶜ[j] * scale[1] / scale[3] * (parameters.next[k] - state[k]))
-    end
-    nothing
-end
-
-noncommittedjacobian!(jacobian, state, parameters::NonCommittedTimeParameters) = noncommittedjacobian!(noncommittedresidual!, jacobian, state, parameters, parameters.parameters)
-
 "Solve the non-committed equilibrium for aᶜ(t), with the stationary continuation imposed at last(t)."
-function solvenoncommitted(model::AbstractModel, aᶜ::F, grid::NonCommittedGrid, t::AbstractVector, terminal::NonCommittedStationarySolution; kwargs...) where F
+function solvenoncommitted(model::AbstractModel, aᶜ::F, grid::AbstractNonCommittedGrid, t::AbstractVector, terminal::NonCommittedStationarySolution; kwargs...) where F
     solvenoncommitted(model.government, model, aᶜ, grid, t, terminal; kwargs...)
 end
 
-function solvenoncommitted(government::Government, model::AbstractModel, aᶜ::F, grid::NonCommittedGrid, t::AbstractVector, terminal::NonCommittedStationarySolution; tolerance=1e-7, maxiters=100, verbose=true) where F
+function solvenoncommitted(government::Government, model::AbstractModel, aᶜ::F, grid::AbstractNonCommittedGrid, t::AbstractVector, terminal::NonCommittedStationarySolution; tolerance=1e-7, maxiters=100, verbose=true) where F
     terminal.converged || error("The non-committed terminal continuation has not converged.")
     beliefs, capacities = size(grid)
     nodes, dates = beliefs * capacities, length(t)
@@ -51,7 +29,7 @@ function solvenoncommitted(government::Government, model::AbstractModel, aᶜ::F
     equations = SciMLBase.NonlinearFunction{true}(noncommittedresidual!; jac=noncommittedjacobian!, jac_prototype=stationaryjacobianprototype(terminal.parameters))
     algorithm = NonlinearSolve.BoundedTrustRegion(; autodiff=ADTypes.AutoFiniteDiff(), concrete_jac=true)
     allocations = similar(terminal.evaluation.allocations)
-    # Beliefs are absorbing at 0 and 1. Capacity moves upwards, with zero investment required at its upper boundary.
+    # Outer rows use known-type continuations. Capacity moves upwards and must have zero investment at its upper boundary.
     for k in (dates - 1):-1:1
         announcements[k] = aᶜ(t[k])
         stationary = NonCommittedStationaryParameters(model, grid, announcements[k], terminal.parameters.singular, scale)

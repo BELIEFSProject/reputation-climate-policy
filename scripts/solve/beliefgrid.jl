@@ -15,32 +15,38 @@ import FiniteDiff
 import FastClosures: @closure
 import UnPack: @unpack
 
-include("../src/primitives/calibration.jl")
-include("../src/primitives/signal.jl")
-include("../src/primitives/climate.jl")
-include("../src/agents/firm.jl")
-include("../src/agents/households.jl")
-include("../src/agents/energy.jl")
-include("../src/agents/banking.jl")
-include("../src/agents/government.jl")
-include("../src/solve/equilibrium.jl")
-include("../src/solve/model.jl")
-include("../src/solve/committed/equilibrium.jl")
-include("../src/solve/committed/ces.jl")
-include("../src/solve/noncommitted/types.jl")
-include("../src/solve/noncommitted/equilibrium.jl")
-include("../src/solve/noncommitted/operator.jl")
-include("../src/solve/noncommitted/solve.jl")
-include("../src/solve/noncommitted/policy.jl")
-include("../src/solve/noncommitted/stationary.jl")
-include("../src/solve/noncommitted/transition.jl")
-include("../src/utils/saving.jl")
+include("../../src/primitives/calibration.jl")
+include("../../src/primitives/signal.jl")
+include("../../src/primitives/climate.jl")
+include("../../src/agents/firm.jl")
+include("../../src/agents/households.jl")
+include("../../src/agents/energy.jl")
+include("../../src/agents/banking.jl")
+include("../../src/agents/government.jl")
+include("../../src/solve/equilibrium.jl")
+include("../../src/solve/model.jl")
+include("../../src/solve/committed/equilibrium.jl")
+include("../../src/solve/committed/ces.jl")
+include("../../src/solve/noncommitted/types.jl")
+include("../../src/solve/noncommitted/equilibrium.jl")
+include("../../src/solve/noncommitted/operator.jl")
+include("../../src/solve/noncommitted/solve.jl")
+include("../../src/solve/noncommitted/policy.jl")
+include("../../src/solve/noncommitted/stationary.jl")
+include("../../src/solve/noncommitted/transition.jl")
+include("../../src/utils/saving.jl")
 
 ## Saved announcement
 # Reuse the sampled announcement and terminal private values; no Ramsey problem is solved here.
 source = only(ARGS)
-grid, t, announcements, previous = JLD2.jldopen(source, "r") do file
-    NonCommittedGrid(file["solution/φ"], file["solution/xᶜ"]), file["solution/time"], file["solution/announcement"], file["solution/values"]
+sourceφ, xᶜ, t, announcements, sourcevalues = JLD2.jldopen(source, "r") do file
+    file["solution/φ"], file["solution/xᶜ"], file["solution/time"], file["solution/announcement"], file["solution/values"]
+end
+φ = range(0., 1., 13)
+grid = NonCommittedGrid(φ, xᶜ)
+previous = Array{eltype(sourcevalues)}(undef, prod(size(grid)), 5, length(t))
+for k in eachindex(t)
+    noncommittedguess!(view(previous, :, :, k), grid, sourceφ, view(sourcevalues, :, :, k))
 end
 model = GeneralEquilibriumModel(Calibration())
 a∞ = last(announcements)

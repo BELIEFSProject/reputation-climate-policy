@@ -1,5 +1,35 @@
 committedfilename() = normpath(joinpath(@__DIR__, "..", "..", "data", "committed", "committed-" * Dates.format(Dates.now(), "yyyymmdd-HHMMSS-sss") * ".jld2"))
 
+simulationfilename(name) = normpath(joinpath(@__DIR__, "..", "..", "data", "simulations", name * "-" * Dates.format(Dates.now(), "yyyymmdd-HHMMSS-sss") * ".jld2"))
+
+"Save each trajectory on its own time grid, retaining domain exits and the policy source."
+function savesimulations(filename, source, ensembles, names, seed, dt)
+    ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
+    mkpath(dirname(filename))
+    parameters = first(first(ensembles).u).prob.p
+    JLD2.jldopen(filename, "w") do file
+        file["problem/source"] = abspath(source)
+        file["problem/seed"] = seed
+        file["problem/dt"] = dt
+        file["problem/m"] = parameters.grid.m
+        file["problem/xᶜ"] = parameters.grid.xᶜ
+        file["problem/method"] = "Euler–Maruyama; physical conditional-type diffusion"
+        file["solution/order"] = string.(fieldnames(eltype(first(first(ensembles).u).u)))
+        for (name, ensemble) in zip(names, ensembles), (i, path) in enumerate(ensemble.u)
+            file["solution/$(name)/$(i)/time"] = path.t
+            file["solution/$(name)/$(i)/states"] = reduce(hcat, path.u)
+            file["diagnostics/$(name)/$(i)/retcode"] = string(path.retcode)
+        end
+        for componentname in fieldnames(typeof(parameters.model))
+            component = getfield(parameters.model, componentname)
+            for name in fieldnames(typeof(component))
+                file["parameters/$(componentname)/$(name)"] = getfield(component, name)
+            end
+        end
+    end
+    filename
+end
+
 savecommitted(filename, solution, scale, model) = savecommitted(file -> nothing, filename, solution, scale, model)
 
 function savecommitted(filename, solution, scale, model, valuations, valuationresiduals)
@@ -70,7 +100,9 @@ end
 noncommittedfilename() = normpath(joinpath(@__DIR__, "..", "..", "data", "noncommitted", "noncommitted-" * Dates.format(Dates.now(), "yyyymmdd-HHMMSS-sss") * ".jld2"))
 
 "Save the time-dependent equilibrium and its stationary continuation without solver closures."
-function savenoncommitted(filename, solution)
+savenoncommitted(filename, solution) = savenoncommitted(file -> nothing, filename, solution)
+
+function savenoncommitted(diagnostics::F, filename, solution) where F
     if ispath(filename)
         error("Refusing to overwrite saved results: $(filename).")
     end
@@ -84,9 +116,12 @@ function savenoncommitted(filename, solution)
         file["problem/horizon"] = last(solution.t)
         file["problem/tailissuance"] = solution.terminal.parameters.aᶜ
         file["problem/timemethod"] = "Implicit Euler backwards in calendar time"
-        file["problem/beliefstencil"] = "Separate downward expected-levy and upward hidden-levy rates; central physical diffusion"
+        file["problem/beliefstencil"] = "Monotone private and hidden-action generators in " * beliefname(solution.grid)
+        file["problem/beliefcoordinate"] = beliefname(solution.grid)
+        file["problem/belieftails"] = "Known-type continuations on the outer rows"
         file["solution/time"] = solution.t
-        file["solution/φ"] = solution.grid.φ
+        file["solution/coordinate"] = beliefnodes(solution.grid)
+        file["solution/φ"] = [belief(solution.grid, i) for i in 1:size(solution.grid)[1]]
         file["solution/xᶜ"] = solution.grid.xᶜ
         file["solution/announcement"] = solution.aᶜ
         file["solution/values"] = solution.values
@@ -97,6 +132,7 @@ function savenoncommitted(filename, solution)
         file["diagnostics/upperinvestment"] = solution.upperinvestment
         file["diagnostics/iterations"] = solution.iterations
         file["diagnostics/retcodes"] = string.(solution.retcodes)
+        diagnostics(file)
         for componentname in fieldnames(typeof(solution.model))
             component = getfield(solution.model, componentname)
             for name in fieldnames(typeof(component))

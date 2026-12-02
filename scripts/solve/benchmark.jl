@@ -18,21 +18,21 @@ import LinearAlgebra as LA
 import FastClosures: @closure
 import UnPack: @unpack
 
-includet("../src/primitives/calibration.jl")
-includet("../src/primitives/signal.jl")
-includet("../src/primitives/climate.jl")
+includet("../../src/primitives/calibration.jl")
+includet("../../src/primitives/signal.jl")
+includet("../../src/primitives/climate.jl")
 
-includet("../src/agents/firm.jl")
-includet("../src/agents/households.jl")
-includet("../src/agents/energy.jl")
-includet("../src/agents/banking.jl")
-includet("../src/agents/government.jl")
+includet("../../src/agents/firm.jl")
+includet("../../src/agents/households.jl")
+includet("../../src/agents/energy.jl")
+includet("../../src/agents/banking.jl")
+includet("../../src/agents/government.jl")
 
-includet("../src/solve/equilibrium.jl")
-includet("../src/solve/model.jl")
+includet("../../src/solve/equilibrium.jl")
+includet("../../src/solve/model.jl")
 
-includet("../src/solve/noclimate/dynamics.jl")
-includet("../src/solve/noclimate/observables.jl")
+includet("../../src/solve/noclimate/dynamics.jl")
+includet("../../src/solve/noclimate/observables.jl")
 
 calibration = Calibration()
 household = Household(calibration)
