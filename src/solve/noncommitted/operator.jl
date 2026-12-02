@@ -1,38 +1,71 @@
-beliefdrift(a, ::Val{:noncommitted}, signal) = a.bφ
+beliefdrift(a, ::Val{:noncommitted}, ::Signal) = a.bφ
 beliefdrift(a, ::Val{:departure}, signal) = beliefdrift(zero(a.τᶜ), a.allocation.τ, a.σφ, signal)
 beliefdrift(a, ::Val{:deviation}, signal) = beliefdrift(a.τᶜ, a.allocation.τ, a.σφ, signal)
 
-function beliefstencil(government::AbstractGovernment, ::Val{:public}, a, Δφ, signal)
+function beliefstencil(::AbstractGovernment, ::Val{:public}, a, Δφ, ::Signal)
     diffusion = a.σφ^2 / (2Δφ^2)
-    diffusion, diffusion
+    return diffusion, diffusion
 end
 
-function beliefstencil(government::CostlessGovernment, measure::Union{Val{:noncommitted}, Val{:departure}, Val{:deviation}}, a, Δφ, signal)
+function beliefstencil(::CostlessGovernment, measure::Union{Val{:noncommitted}, Val{:departure}, Val{:deviation}}, a, Δφ, signal)
     bφ = beliefdrift(a, measure, signal)
     diffusion = a.σφ^2 / (2Δφ^2)
-    diffusion + max(-bφ, zero(bφ)) / Δφ, diffusion + max(bφ, zero(bφ)) / Δφ
+    left = diffusion + max(-bφ, 0) / Δφ
+    right = diffusion + max(bφ, 0) / Δφ
+
+    return left, right
 end
 
-function beliefstencil(government::Government, measure::Union{Val{:noncommitted}, Val{:departure}, Val{:deviation}}, a, Δφ, signal)
+function beliefstencil(::Government, measure::Union{Val{:noncommitted}, Val{:departure}, Val{:deviation}}, a, Δφ, signal)
     bφ = beliefdrift(a, measure, signal)
-    # Freeze this O(Δφ) artificial diffusion across hidden actions, retaining a common central derivative and a concave Hamiltonian.
-    driftbound = signal.ϵ / signal.σ * a.σφ * max(a.allocation.τ, a.τᶜ - a.allocation.τ)
-    diffusion = a.σφ^2 / (2Δφ^2) + driftbound / (2Δφ)
-    diffusion - bφ / (2Δφ), diffusion + bφ / (2Δφ)
+    downward = signal.ϵ / signal.σ * a.σφ * a.allocation.τ
+    diffusion = a.σφ^2 / (2Δφ^2)
+    left = diffusion + downward / Δφ
+    right = diffusion + (downward + bφ) / Δφ
+
+    return left, right
 end
 
 noncommittedgenerator(model, grid, allocations) = noncommittedgenerator(Val(:public), model, grid, allocations)
 
 "Monotone state generator for valuation measures and frozen hidden deviations."
 function noncommittedgenerator(measure::Val, model, grid, allocations)
-    beliefs, capacities = size(allocations)
-    Δφ, Δx = grid.φ[2] - grid.φ[1], grid.xᶜ[2] - grid.xᶜ[1]
+    T = promote_type(eltype(grid.φ), typeof(first(allocations).σφ), typeof(first(allocations).allocation.investment))
+    generator = noncommittedgeneratorprototype(grid, T)
+    noncommittedgenerator!(generator, measure, model, grid, allocations)
+end
+
+"Fixed sparsity includes zero transition rates, so policy evaluation can overwrite entries in place."
+function noncommittedgeneratorprototype(grid::NonCommittedGrid, ::Type{T}) where T
+    beliefs, capacities = size(grid)
+    nodes = beliefs * capacities
     rows, columns = Int[], Int[]
-    rates = promote_type(eltype(grid.φ), typeof(first(allocations).σφ), typeof(first(allocations).allocation.investment))[]
-    sizehint!(rows, 4length(allocations))
-    sizehint!(columns, 4length(allocations))
-    sizehint!(rates, 4length(allocations))
+    sizehint!(rows, 4nodes)
+    sizehint!(columns, 4nodes)
     for j in 1:capacities, i in 1:beliefs
+        k = i + (j - 1) * beliefs
+        push!(rows, k)
+        push!(columns, k)
+        if i > 1
+            push!(rows, k)
+            push!(columns, k - 1)
+        end
+        if i < beliefs
+            push!(rows, k)
+            push!(columns, k + 1)
+        end
+        if j < capacities
+            push!(rows, k)
+            push!(columns, k + beliefs)
+        end
+    end
+    SparseArrays.sparse(rows, columns, zeros(T, length(rows)), nodes, nodes)
+end
+
+function noncommittedgenerator!(generator, measure::Val, model, grid, allocations)
+    beliefs, capacities = size(grid)
+    Δφ, Δx = grid.φ[2] - grid.φ[1], grid.xᶜ[2] - grid.xᶜ[1]
+    @inbounds for j in 1:capacities, i in 1:beliefs
         k = i + (j - 1) * beliefs
         a = allocations[i, j]
         left, right = beliefstencil(model.government, measure, a, Δφ, model.signal)
@@ -40,24 +73,32 @@ function noncommittedgenerator(measure::Val, model, grid, allocations)
         right = i < beliefs ? right : zero(right)
         # The upper capacity boundary is a no-investment region, checked after convergence.
         investment = j < capacities ? a.allocation.investment / Δx : zero(left)
-        for (column, rate) in ((k - 1, left), (k + 1, right), (k + beliefs, investment))
-            if !iszero(rate)
-                push!(rows, k)
-                push!(columns, column)
-                push!(rates, rate)
-            end
+        generator[k, k] = -left - right - investment
+        if i > 1
+            generator[k, k - 1] = left
         end
-        push!(rows, k)
-        push!(columns, k)
-        push!(rates, -left - right - investment)
+        if i < beliefs
+            generator[k, k + 1] = right
+        end
+        if j < capacities
+            generator[k, k + beliefs] = investment
+        end
     end
-    SparseArrays.sparse(rows, columns, rates, length(allocations), length(allocations))
+    generator
+end
+
+function discountedgenerator!(system, generator, r)
+    SparseArrays.nonzeros(system) .= .-SparseArrays.nonzeros(generator)
+    @inbounds for k in axes(system, 1)
+        system[k, k] += r
+    end
+    system
 end
 
 hiddenpolicygains(model, grid, allocations, u) = hiddenpolicygains(model.government, model, grid, allocations, u)
 
 "Frozen-filter gains from zero levy, committed levy and zero belief drift."
-function hiddenpolicygains(government::CostlessGovernment, model, grid, allocations, u)
+function hiddenpolicygains(::CostlessGovernment, model, grid, allocations, u)
     departure, pooling, neutral = zero(u), zero(u), zero(u)
     beliefs, capacities = size(u)
     Δφ = grid.φ[2] - grid.φ[1]
@@ -82,7 +123,7 @@ function hiddenpolicygains(government::Government, model, grid, allocations, u)
     Δφ = grid.φ[2] - grid.φ[1]
     for j in 1:capacities, i in 2:beliefs-1
         a = allocations[i, j]
-        derivative = (u[i + 1, j] - u[i - 1, j]) / (2Δφ)
+        derivative = (u[i + 1, j] - u[i, j]) / Δφ
         baseline = a.bφ * derivative
         gain = @closure τ -> begin
             drift = beliefdrift(τ, a.allocation.τ, a.σφ, model.signal)
@@ -100,12 +141,20 @@ function hiddenpolicygains(government::Government, model, grid, allocations, u)
     departure, pooling, interior
 end
 
-"Belief derivative for the incentive sign map; endpoint beliefs remain absorbing in the generator."
-function beliefderivative(values, grid)
+"Forward derivative for the upward controlled transition; endpoint beliefs remain absorbing."
+function beliefderivative(::Government, values, grid)
+    derivative = similar(values)
+    Δφ = grid.φ[2] - grid.φ[1]
+    derivative[1:end-1, :] .= (view(values, 2:size(values, 1), :) .- view(values, 1:size(values, 1)-1, :)) ./ Δφ
+    derivative[end, :] .= (values[end, :] .- values[end - 1, :]) ./ Δφ
+    derivative
+end
+
+"Backward derivative used by the costless government's equilibrium drift."
+function beliefderivative(::CostlessGovernment, values, grid)
     derivative = similar(values)
     Δφ = grid.φ[2] - grid.φ[1]
     derivative[1, :] .= (values[2, :] .- values[1, :]) ./ Δφ
-    derivative[end, :] .= (values[end, :] .- values[end - 1, :]) ./ Δφ
-    derivative[2:end-1, :] .= (values[3:end, :] .- values[1:end-2, :]) ./ (2Δφ)
+    derivative[2:end, :] .= (view(values, 2:size(values, 1), :) .- view(values, 1:size(values, 1)-1, :)) ./ Δφ
     derivative
 end

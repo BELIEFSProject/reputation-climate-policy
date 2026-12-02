@@ -57,3 +57,26 @@ struct NonCommittedStationarySolution{P, E, A, R, S}
     solution::S
     converged::Bool
 end
+
+"One implicit backward calendar-time step, with the next normalised values held fixed."
+struct NonCommittedTimeParameters{P, A, T}
+    parameters::P
+    next::A
+    Δt::T
+end
+
+"Physical columns (q,vᵈ,vᶜ,u,τⁿᶜ/τᶜ) on each calendar-time slice."
+struct NonCommittedTransition{M, G, TT, A, V, S, R, D, I, C, E}
+    model::M
+    grid::G
+    t::TT
+    aᶜ::A
+    values::V
+    scale::S
+    residuals::R
+    gain::D
+    upperinvestment::D
+    iterations::I
+    retcodes::C
+    terminal::E
+end

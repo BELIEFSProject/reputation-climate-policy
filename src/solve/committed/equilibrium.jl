@@ -51,7 +51,9 @@ end
 function committedroot(residual, context; upper=1.0)
     logarithmicresidual = @closure z -> residual(exp(z))
     z = try
-        exp(Roots.find_zero(logarithmicresidual, log(float(upper)), Roots.Order1(), Roots.Bisection()))
+        # Keep the callback type concrete when initialising the hybrid Roots solve.
+        problem = Roots.ZeroProblem(logarithmicresidual, log(float(upper)))
+        exp(Roots.solve!(Roots.init(problem, Roots.Order1(), Roots.Bisection())))
     catch exception
         if !(exception isa Roots.ConvergenceFailed)
             rethrow()
@@ -338,5 +340,3 @@ function committedtail(model, xᶜ, vᵈ, q)
 end
 
 committedcomplementarity(a, b) = hypot(a, b) - a - b
-
-include("ces.jl")

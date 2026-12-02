@@ -17,7 +17,13 @@ include("../src/agents/government.jl")
 include("../src/solve/equilibrium.jl")
 include("../src/solve/model.jl")
 include("../src/solve/committed/equilibrium.jl")
+include("../src/solve/committed/ces.jl")
+include("../src/solve/noncommitted/types.jl")
+include("../src/solve/noncommitted/equilibrium.jl")
+include("../src/solve/noncommitted/operator.jl")
 include("../src/solve/noncommitted/solve.jl")
+include("../src/solve/noncommitted/policy.jl")
+include("../src/solve/noncommitted/stationary.jl")
 
 @testset "Expected permit prices and hidden-action filtering" begin
     model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))

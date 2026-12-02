@@ -24,9 +24,17 @@ include("../src/agents/banking.jl")
 include("../src/agents/government.jl")
 include("../src/solve/equilibrium.jl")
 include("../src/solve/model.jl")
+include("../src/solve/committed/equilibrium.jl")
+include("../src/solve/committed/ces.jl")
+include("../src/solve/committed/dynamics.jl")
 include("../src/solve/committed/solve.jl")
 include("../src/solve/committed/diagnostics.jl")
+include("../src/solve/noncommitted/types.jl")
+include("../src/solve/noncommitted/equilibrium.jl")
+include("../src/solve/noncommitted/operator.jl")
 include("../src/solve/noncommitted/solve.jl")
+include("../src/solve/noncommitted/policy.jl")
+include("../src/solve/noncommitted/stationary.jl")
 include("../src/solve/nopolicy/solve.jl")
 
 @testset "CES bundle, prices and government implementation cost" begin
@@ -144,6 +152,43 @@ end
     poolinggain = reshape((operators[3] - operators[1]) * vec(u), size(u)) + savedcost - map(a -> policycost(a.τᶜ, model.government), allocations)
     @test gains[1] ≈ departuregain atol=1e-12
     @test gains[2][2:end-1, :] ≈ poolinggain[2:end-1, :] atol=1e-12
+
+    # Test the entire hidden-action interval against independently assembled generators.
+    for fraction in range(0., 1., 9)
+        alternative = map(allocations) do a
+            drift = beliefdrift(fraction * a.τᶜ, a.allocation.τ, a.σφ, model.signal)
+            NonCommittedAllocation(a.allocation, a.τᶜ, a.τⁿᶜ, a.σφ, drift)
+        end
+        operator = noncommittedgenerator(Val(:noncommitted), model, grid, alternative)
+        @test minimum(operator - LA.Diagonal(LA.diag(operator))) >= -1e-12
+        gain = reshape((operator - operators[1]) * vec(u), size(u)) + savedcost - map(a -> policycost(fraction * a.τᶜ, model.government), allocations)
+        @test all(gain[2:end-1, :] .<= gains[3][2:end-1, :] .+ 1e-12)
+    end
+
+    # Compare the direct stencil against the independently assembled sparse valuation equations.
+    physical = hcat(values, vec(u), fill(0.4, nodes))
+    scale = SA.SVector(5., 2., 12., 4., 1.)
+    parameters = NonCommittedStationaryParameters(model, grid, 0.1, falses(size(grid)), scale)
+    state = vec(physical ./ transpose(scale))
+    physical = stationaryvalues(state, parameters)
+    allocations = stationaryallocations(physical, parameters)
+    public = noncommittedgenerator(model, grid, allocations)
+    government = noncommittedgenerator(Val(:noncommitted), model, grid, allocations)
+    represented = copy(physical[:, 1:3])
+    represented[:, 3] .-= repeat(grid.xᶜ; inner=length(grid.φ)) .* physical[:, 1]
+    flows = hcat(map(a -> a.allocation.pᶜ, vec(allocations)), map(a -> a.allocation.profit, vec(allocations)), map(a -> model.clean.ξ * a.allocation.investment^2 / 2, vec(allocations)))
+    expected = (flows + public * represented - model.household.r * represented) ./ transpose(model.household.r .* scale[1:3])
+    expectedgovernment = (map(a -> governmentpayoff(a.allocation.welfare, a.τⁿᶜ, model.government), vec(allocations)) + government * physical[:, 4] - model.household.r * physical[:, 4]) / (model.household.r * scale[4])
+    residual = similar(state)
+    stationaryresidual!(residual, state, parameters)
+    equations = reshape(residual, nodes, 5)
+    @test equations[:, 1:3] ≈ expected atol=1e-12 rtol=1e-11
+    @test equations[:, 4] ≈ expectedgovernment atol=1e-12 rtol=1e-11
+
+    # Reusing a matrix must clear belief transitions when policy becomes uninformative.
+    pooling = noncommittedallocations(noncommittedtaxallocation, model, grid, values, 0.1, ones(size(grid)))
+    noncommittedgenerator!(government, Val(:noncommitted), model, grid, pooling)
+    @test government ≈ noncommittedgenerator(model, grid, pooling)
 end
 
 @testset "CES stationary policy and zero-reputation boundary" begin

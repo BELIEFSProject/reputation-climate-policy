@@ -1,9 +1,34 @@
-include("noncommitted.jl")
+using Test
+import Roots
+import StaticArrays as SA
+import SparseArrays
+import LinearAlgebra as LA
 
 import ADTypes
 import SciMLBase
 import NonlinearSolve
 import FiniteDiff
+import FastClosures: @closure
+import UnPack: @unpack
+
+include("../src/primitives/calibration.jl")
+include("../src/primitives/signal.jl")
+include("../src/primitives/climate.jl")
+include("../src/agents/firm.jl")
+include("../src/agents/households.jl")
+include("../src/agents/energy.jl")
+include("../src/agents/banking.jl")
+include("../src/agents/government.jl")
+include("../src/solve/equilibrium.jl")
+include("../src/solve/model.jl")
+include("../src/solve/committed/equilibrium.jl")
+include("../src/solve/committed/ces.jl")
+include("../src/solve/noncommitted/types.jl")
+include("../src/solve/noncommitted/equilibrium.jl")
+include("../src/solve/noncommitted/operator.jl")
+include("../src/solve/noncommitted/solve.jl")
+include("../src/solve/noncommitted/policy.jl")
+include("../src/solve/noncommitted/stationary.jl")
 
 @testset "Levy-ratio equilibrium and inverse issuance" begin
     model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))

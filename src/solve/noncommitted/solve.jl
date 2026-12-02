@@ -1,7 +1,3 @@
-include("types.jl")
-include("equilibrium.jl")
-include("operator.jl")
-
 evaluatenoncommitted(model::AbstractModel, aᶜ, policy, grid::NonCommittedGrid; kwargs...) = evaluatenoncommitted(noncommittedallocation, model, aᶜ, policy, grid; kwargs...)
 evaluatenoncommitted(model::AbstractModel, aᶜ, policy, grid::NonCommittedGrid, guess::NonCommittedEvaluation; kwargs...) = evaluatenoncommitted(noncommittedallocation, model, aᶜ, policy, grid, guess; kwargs...)
 
@@ -25,20 +21,31 @@ end
 function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ, grid::NonCommittedGrid, values::AbstractMatrix; tolerance=1e-8, maxiters=1000, relaxation=0.25, verbose=true) where F
     T, r = eltype(values), model.household.r
     beliefs, capacities = size(grid)
-    capacity = repeat(grid.xᶜ; inner=beliefs)
+    allocations = noncommittedallocations(allocation, model, grid, values, aᶜ, aⁿᶜ)
+    generator = noncommittedgenerator(model, grid, allocations)
+    system = copy(generator)
+    discountedgenerator!(system, generator, r)
+    factorization = LA.lu(system)
+    flows, represented, residual = similar(values), similar(values), similar(values)
     residuals = SA.SVector{3, T}(Inf, Inf, Inf)
     for iteration in 1:maxiters
         if minimum(values) < 0 || !all(isfinite, values)
             error("Private policy evaluation left the admissible value range; reduce relaxation.")
         end
-        allocations = noncommittedallocations(allocation, model, grid, values, aᶜ, aⁿᶜ)
-        generator = noncommittedgenerator(model, grid, allocations)
+        noncommittedgenerator!(generator, Val(:public), model, grid, allocations)
         # Value the non-negative installation option vᶜ-qxᶜ, preserving the continuous-time product rule on the grid.
-        flows = hcat(map(a -> a.allocation.pᶜ, vec(allocations)), map(a -> a.allocation.profit, vec(allocations)), map(a -> model.clean.ξ * a.allocation.investment^2 / 2, vec(allocations)))
-        represented = copy(values)
-        represented[:, 3] .-= capacity .* values[:, 1]
-        residual = flows + generator * represented - r * represented
-        residuals = SA.SVector{3, T}(map(j -> maximum(abs, view(residual, :, j)), 1:3))
+        @inbounds for k in eachindex(allocations)
+            a = allocations[k].allocation
+            flows[k, 1] = a.pᶜ
+            flows[k, 2] = a.profit
+            flows[k, 3] = model.clean.ξ * a.investment^2 / 2
+            represented[k, 1] = values[k, 1]
+            represented[k, 2] = values[k, 2]
+            represented[k, 3] = values[k, 3] - a.xᶜ * values[k, 1]
+        end
+        LA.mul!(residual, generator, represented)
+        residual .+= flows .- r .* represented
+        residuals = SA.SVector{3, T}(ntuple(j -> maximum(abs, view(residual, :, j)), 3))
         if verbose && (iteration == 1 || iteration % 25 == 0 || maximum(residuals) <= tolerance)
             @info "Non-committed private valuations" iteration residual=maximum(residuals)
         end
@@ -47,23 +54,29 @@ function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ
             if upperinvestment > tolerance
                 error("Investment remains positive at the upper capacity boundary; enlarge the capacity domain.")
             end
-            ncgenerator = noncommittedgenerator(Val(:noncommitted), model, grid, allocations)
+            noncommittedgenerator!(generator, Val(:noncommitted), model, grid, allocations)
+            discountedgenerator!(system, generator, r)
             welfare = map(a -> governmentpayoff(a.allocation.welfare, a.τⁿᶜ, model.government), vec(allocations))
-            u = (r * LA.I - ncgenerator) \ welfare
-            governmentresidual = maximum(abs, welfare + ncgenerator * u - r * u)
+            u = LA.lu!(factorization, system) \ welfare
+            LA.mul!(view(residual, :, 1), generator, u)
+            view(residual, :, 1) .+= welfare .- r .* u
+            governmentresidual = maximum(abs, view(residual, :, 1))
             if !all(isfinite, u) || governmentresidual > tolerance
                 error("Government policy evaluation failed; residual=$(governmentresidual).")
             end
-            # Only the hidden-action drift changes: allocations and filtering remain frozen.
-            # With positive implementation costs, numerical belief diffusion is also frozen across hidden actions.
+            # Allocations and physical filtering remain frozen; a costly government's hidden levy changes upward transition rates.
             government = reshape(u, beliefs, capacities)
             gains = hiddenpolicygains(model, grid, allocations, government)
             gain = max.(gains[1], gains[2], gains[3], zero(T))
-            return NonCommittedEvaluation(grid, T(aᶜ), reshape(copy(values[:, 1]), beliefs, capacities), reshape(copy(values[:, 2]), beliefs, capacities), reshape(copy(values[:, 3]), beliefs, capacities), government, allocations, beliefderivative(government, grid), gain, SA.SVector(residuals[1], residuals[2], residuals[3], governmentresidual), iteration)
+            return NonCommittedEvaluation(grid, T(aᶜ), reshape(values[:, 1], beliefs, capacities), reshape(values[:, 2], beliefs, capacities), reshape(values[:, 3], beliefs, capacities), government, allocations, beliefderivative(model.government, government, grid), gain, SA.SVector(residuals[1], residuals[2], residuals[3], governmentresidual), iteration)
         end
-        proposal = (r * LA.I - generator) \ flows
-        proposal[:, 3] .+= capacity .* proposal[:, 1]
+        discountedgenerator!(system, generator, r)
+        proposal = LA.lu!(factorization, system) \ flows
+        @inbounds for k in eachindex(allocations)
+            proposal[k, 3] += allocations[k].allocation.xᶜ * proposal[k, 1]
+        end
         values .+= relaxation .* (proposal .- values)
+        noncommittedallocations!(allocations, allocation, model, grid, values, aᶜ, aⁿᶜ)
     end
     error("Non-committed policy evaluation did not converge after $(maxiters) iterations; private residuals=$(residuals).")
 end
@@ -78,6 +91,3 @@ function solvefulldeparture(model::AbstractModel, aᶜ, grid::NonCommittedGrid, 
     policy = fill(model.dirty.η * model.dirty.kᵈ, size(grid))
     evaluatenoncommitted(model, aᶜ, policy, grid, guess; kwargs...)
 end
-
-include("policy.jl")
-include("stationary.jl")

@@ -1,11 +1,13 @@
 using Revise
 
 ## Setup
+import Dates
 import Roots
 import Printf
 import StaticArrays as SA
 import SparseArrays
 import LinearAlgebra as LA
+import JLD2
 import CairoMakie
 import LaTeXStrings: @L_str
 
@@ -28,67 +30,77 @@ includet("../src/agents/banking.jl")
 includet("../src/agents/government.jl")
 includet("../src/solve/equilibrium.jl")
 includet("../src/solve/model.jl")
+includet("../src/solve/committed/equilibrium.jl")
+includet("../src/solve/committed/ces.jl")
+includet("../src/solve/committed/dynamics.jl")
 includet("../src/solve/committed/solve.jl")
+includet("../src/solve/noncommitted/types.jl")
+includet("../src/solve/noncommitted/equilibrium.jl")
+includet("../src/solve/noncommitted/operator.jl")
 includet("../src/solve/noncommitted/solve.jl")
+includet("../src/solve/noncommitted/policy.jl")
+includet("../src/solve/noncommitted/stationary.jl")
+includet("../src/solve/noncommitted/transition.jl")
+includet("../src/utils/saving.jl")
 
 calibration = Calibration()
 model = GeneralEquilibriumModel(calibration)
 xᶜ₀ = 0.4
 
-## Constant announcement
-# Use the current full-information tail issuance as a fixed announcement, not its fixed levy.
-committedsolution, scale = solvecommitted(model, xᶜ₀; horizon=400.0, nodes=101, tolerance=1e-5, adaptive=false, maxiters=200, verbose=false)
+## Committed announcement
+# The full-information Ramsey path supplies a given announcement; it is not reoptimised under type uncertainty.
+horizon = 400.
+committedsolution, scale = solvecommitted(model, xᶜ₀; horizon, nodes=101, tolerance=1e-5, adaptive=false, maxiters=200, verbose=true)
 terminalstate = SA.SVector{8}(committedsolution(1)) .* scale
-aᶜ = first(committedtail(model, terminalstate[1], terminalstate[3], terminalstate[2])).a
+a∞ = first(committedtail(model, terminalstate[1], terminalstate[3], terminalstate[2])).a
+aᶜ = t -> begin
+    u = SA.SVector{8}(committedsolution(t / horizon)) .* scale
+    first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=committedsolution.prob.p.parameters.zguess)).a
+end
+
+## Numerical inputs
+φ = range(0., 1., 13)
+xᶜ = range(0.05, 3., 25)
+grid = NonCommittedGrid(φ, xᶜ)
+t = range(0., horizon, 101)
+tolerance = 1e-7
+initialtaxratio = 0.5
 
 ## Solve
-# Numerical parameters: grid, valuation relaxation, policy iterations and incentive tolerance.
-φ = range(0., 1., 31)
-xᶜ = range(0.05, 3., 61)
-grid = NonCommittedGrid(φ, xᶜ)
-departurecandidate = solvefulldeparture(model, aᶜ, grid; tolerance=1e-8, maxiters=1000, relaxation=0.25)
-incentivetolerance = 1e-7
-starts = (:departure, :pooling, 0.5)
-solutions = map(start -> solvenoncommitted(model, aᶜ, grid, start, departurecandidate; tolerance=incentivetolerance, maxiters=100), starts)
-policysolution = first(solutions)
-candidate = policysolution.evaluation
+# Continue with the stationary Markov equilibrium after the Ramsey schedule switches to a∞.
+terminal = solvestationarynoncommitted(model, a∞, grid, initialtaxratio; tolerance)
+solution = solvenoncommitted(model, aᶜ, grid, t, terminal; tolerance)
+candidate = noncommittedevaluation(solution, 1)
 
 ## Diagnostics
 marketgap = maximum(a -> abs(a.allocation.x - energyaggregate(a.allocation.xᵈ, a.allocation.xᶜ, model.energy)), candidate.allocations)
 creditgap = maximum(a -> max(a.allocation.L - a.allocation.L̄, zero(a.allocation.L)), candidate.allocations)
-# Green equity includes the non-negative installation option vᶜ-qxᶜ.
 optiongap = maximum(max.(candidate.q .* reshape(grid.xᶜ, 1, :) .- candidate.vᶜ, zero(eltype(candidate.u))))
-violations = count(>(incentivetolerance), view(candidate.gain, 2:length(grid.φ)-1, :))
-Printf.@printf("Constant committed issuance: %.8f; policy iterations: %d\n", aᶜ, policysolution.iterations)
-Printf.@printf("PDE residuals: q=%.3e vd=%.3e vc=%.3e government=%.3e\n", candidate.residuals...)
+boundarygap = maximum(abs, solution.values[1:length(φ):end, 1:4, :] .- solution.values[1:length(φ):end, 1:4, end])
+Printf.@printf("Calendar horizon %.1f years; time steps %d; stationary tail issuance %.8f\n", horizon, length(t) - 1, a∞)
+Printf.@printf("Maximum scaled equations: q=%.3e vd=%.3e vc=%.3e government=%.3e policy=%.3e\n", vec(maximum(solution.residuals; dims=2))...)
+Printf.@printf("Maximum hidden gain %.3e; upper-boundary investment %.3e; autonomous φ=0 variation %.3e\n", maximum(solution.gain), maximum(solution.upperinvestment), boundarygap)
 Printf.@printf("Market residual=%.3e credit violation=%.3e\n", marketgap, creditgap)
 Printf.@printf("Installation option-value bound violation=%.3e\n", optiongap)
-Printf.@printf("Incentive violations: %d/%d interior nodes; maximum Hamiltonian gain=%.3e complementarity=%.3e\n", violations, (length(grid.φ) - 2) * length(grid.xᶜ), maximum(candidate.gain), maximum(abs, policysolution.complementarity))
-for (start, result) in zip(starts, solutions)
-    difference = maximum(abs, result.aⁿᶜ - policysolution.aⁿᶜ)
-    Printf.@printf("Start %s: iterations=%d policy difference=%.3e maximum gain=%.3e\n", string(start), result.iterations, difference, maximum(result.evaluation.gain))
-end
-for region in (:departure, :pooling, :interior, :uninformative)
-    Printf.@printf("%s: %d interior nodes\n", string(region), count(==(region), policysolution.regions))
-end
-# A non-vanishing first-cell difference under refinement identifies a boundary discontinuity.
-beliefjump = maximum(abs, candidate.u[2, :] - candidate.u[1, :])
-Printf.@printf("First belief-cell value difference=%.3e; refine beliefs to resolve the known-type boundary\n", beliefjump)
+
+## Save
+filename = savenoncommitted(noncommittedfilename(), solution)
+@info "Saved time-dependent non-committed equilibrium" filename
 
 ## Figures
-fields = (policysolution.aⁿᶜ, candidate.∂φu, candidate.gain, map(a -> a.allocation.investment, candidate.allocations), map(a -> a.allocation.μ, candidate.allocations), map(a -> a.σφ, candidate.allocations))
-titles = ("Non-committed issuance", "Reputation derivative", "Hidden-deviation Hamiltonian gain", "Clean investment", "Credit multiplier", "Belief diffusion")
-units = (L"a^{\mathrm{nc}}\;[\mathrm{emissions}/\mathrm{year}]", L"\partial_\phi u^{\mathrm{nc}}\;[\mathrm{value}]", L"[\mathrm{value}/\mathrm{year}]", L"[\mathrm{capacity}/\mathrm{year}]", L"[\mathrm{year}^{-1}]", L"[\mathrm{year}^{-1/2}]")
+dates = (1, length(t) ÷ 4 + 1, length(t))
+fields = (5, 1, 4)
+titles = ("Non-committed levy / committed levy", "Clean marginal value", "Government payoff")
+units = (L"\tau^{nc}/\tau^c", L"q\;[\mathrm{value}/\mathrm{capacity}]", L"u^{nc}\;[\mathrm{value}]")
 CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=16)
 noncommittedfigure = CairoMakie.Figure(size=(1200, 1200))
-CairoMakie.Label(noncommittedfigure[0, 1:4], "Stationary non-committed candidate; committed issuance = $(round(aᶜ; digits=4))"; fontsize=21)
-for j in 1:6
-    row, column = fld(j - 1, 2) + 1, 2mod(j - 1, 2) + 1
-    paneltitle = iszero(maximum(abs, fields[j])) ? titles[j] * " (zero)" : titles[j]
-    axis = CairoMakie.Axis(noncommittedfigure[row, column]; xlabel=L"\phi", ylabel=L"x_c\;[\mathrm{capacity}]", title=paneltitle)
-    limits = j == 2 ? (-max(maximum(abs, fields[j]), eps()), max(maximum(abs, fields[j]), eps())) : (0., maximum(fields[j]) > 0 ? maximum(fields[j]) : j == 3 ? incentivetolerance : 1.)
-    heatmap = CairoMakie.contourf!(axis, grid.φ, grid.xᶜ, fields[j]; levels=range(limits[1], limits[2]; length=16), colormap=j == 2 ? :balance : :viridis, colorrange=limits)
-    CairoMakie.Colorbar(noncommittedfigure[row, column + 1], heatmap; label=units[j])
+CairoMakie.Label(noncommittedfigure[0, 1:6], "Time-dependent non-committed equilibrium"; fontsize=21)
+for (row, k) in enumerate(dates), (column, field) in enumerate(fields)
+    values = reshape(view(solution.values, :, field, k), size(grid))
+    limits = field == 5 ? (0., 1.) : extrema(view(solution.values, :, field, :))
+    axis = CairoMakie.Axis(noncommittedfigure[row, 2column - 1]; xlabel=L"\phi", ylabel=L"x_c\;[\mathrm{capacity}]", title="$(titles[column]); t=$(round(t[k]; digits=1)) years")
+    panel = CairoMakie.heatmap!(axis, φ, xᶜ, values; colorrange=limits, colormap=:viridis)
+    CairoMakie.Colorbar(noncommittedfigure[row, 2column], panel; label=units[column])
 end
-CairoMakie.Label(noncommittedfigure[4, 1:4], "CES energy; both governments face the same private implementation cost. Units are normalised."; fontsize=14)
+CairoMakie.Label(noncommittedfigure[4, 1:6], "Given Ramsey announcement, followed by its constant-issuance tail. Quantities and values are normalised."; fontsize=14)
 noncommittedfigure

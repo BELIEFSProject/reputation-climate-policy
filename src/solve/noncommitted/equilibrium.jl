@@ -38,6 +38,15 @@ function noncommittedallocations(allocation::F, model, grid, values, aᶜ, polic
     end
 end
 
+function noncommittedallocations!(allocations, allocation::F, model, grid, values, aᶜ, policy) where F
+    beliefs, capacities = size(grid)
+    @inbounds for j in 1:capacities, i in 1:beliefs
+        k = i + (j - 1) * beliefs
+        allocations[i, j] = allocation(model, grid.φ[i], grid.xᶜ[j], values[k, 2], values[k, 3], values[k, 1], aᶜ, policy[i, j])
+    end
+    allocations
+end
+
 "Public equilibrium for a conjectured levy ratio τⁿᶜ/τᶜ; the announcement fixes issuance."
 function noncommittedtaxallocation(model::AbstractModel{H, F, AdditiveEnergy}, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, ratio) where {H <: AbstractHousehold, F <: AbstractFirm}
     residual = @closure z -> begin

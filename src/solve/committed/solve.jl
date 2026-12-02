@@ -1,8 +1,5 @@
 ## Normalised states and solver time
 
-include("equilibrium.jl")
-include("dynamics.jl")
-
 struct ScaledCommittedParameters{P <: CommittedParameters, T}
     parameters::P
     horizon::T

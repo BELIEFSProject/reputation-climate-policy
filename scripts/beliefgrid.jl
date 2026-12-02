@@ -1,0 +1,106 @@
+## Setup
+import Dates
+import Printf
+import JLD2
+import Roots
+import StaticArrays as SA
+import SparseArrays
+import LinearAlgebra as LA
+import CairoMakie
+import LaTeXStrings: @L_str
+import ADTypes
+import SciMLBase
+import NonlinearSolve
+import FiniteDiff
+import FastClosures: @closure
+import UnPack: @unpack
+
+include("../src/primitives/calibration.jl")
+include("../src/primitives/signal.jl")
+include("../src/primitives/climate.jl")
+include("../src/agents/firm.jl")
+include("../src/agents/households.jl")
+include("../src/agents/energy.jl")
+include("../src/agents/banking.jl")
+include("../src/agents/government.jl")
+include("../src/solve/equilibrium.jl")
+include("../src/solve/model.jl")
+include("../src/solve/committed/equilibrium.jl")
+include("../src/solve/committed/ces.jl")
+include("../src/solve/noncommitted/types.jl")
+include("../src/solve/noncommitted/equilibrium.jl")
+include("../src/solve/noncommitted/operator.jl")
+include("../src/solve/noncommitted/solve.jl")
+include("../src/solve/noncommitted/policy.jl")
+include("../src/solve/noncommitted/stationary.jl")
+include("../src/solve/noncommitted/transition.jl")
+include("../src/utils/saving.jl")
+
+## Saved announcement
+# Reuse the sampled announcement and terminal private values; no Ramsey problem is solved here.
+source = only(ARGS)
+grid, t, announcements, previous = JLD2.jldopen(source, "r") do file
+    NonCommittedGrid(file["solution/φ"], file["solution/xᶜ"]), file["solution/time"], file["solution/announcement"], file["solution/values"]
+end
+model = GeneralEquilibriumModel(Calibration())
+a∞ = last(announcements)
+aᶜ = time -> begin
+    j = clamp(searchsortedlast(t, time), 1, length(t) - 1)
+    weight = (time - t[j]) / (t[j + 1] - t[j])
+    (1 - weight) * announcements[j] + weight * announcements[j + 1]
+end
+tolerance = 1e-7
+
+## Stationary continuation
+values = previous[:, :, end]
+ratio = reshape(values[:, 5], size(grid))
+guess = evaluatenoncommitted(noncommittedtaxallocation, model, a∞, ratio, grid, values[:, 1:3]; verbose=false)
+terminal = solvestationarynoncommitted(model, a∞, grid, ratio, guess; tolerance)
+Printf.@printf("Original upper-capacity ratios: %s\n", string(round.(ratio[:, end]; digits=5)))
+Printf.@printf("Updated upper-capacity ratios:  %s\n", string(round.(terminal.ratio[:, end]; digits=5)))
+
+## Belief refinement
+refinedgrid = NonCommittedGrid(range(first(grid.φ), last(grid.φ), 2length(grid.φ) - 1), grid.xᶜ)
+refinedvalues = Matrix{eltype(values)}(undef, prod(size(refinedgrid)), 5)
+coarsevalues = stationaryvalues(terminal.solution.u, terminal.parameters)
+for j in eachindex(grid.xᶜ), i in eachindex(refinedgrid.φ)
+    left = clamp(searchsortedlast(grid.φ, refinedgrid.φ[i]), 1, length(grid.φ) - 1)
+    weight = (refinedgrid.φ[i] - grid.φ[left]) / (grid.φ[left + 1] - grid.φ[left])
+    k = i + (j - 1) * length(refinedgrid.φ)
+    node = left + (j - 1) * length(grid.φ)
+    for field in 1:5
+        refinedvalues[k, field] = (1 - weight) * coarsevalues[node, field] + weight * coarsevalues[node + 1, field]
+    end
+end
+refinedratio = reshape(refinedvalues[:, 5], size(refinedgrid))
+refinedguess = evaluatenoncommitted(noncommittedtaxallocation, model, a∞, refinedratio, refinedgrid, refinedvalues[:, 1:3]; verbose=false)
+refinedterminal = solvestationarynoncommitted(model, a∞, refinedgrid, refinedratio, refinedguess; tolerance)
+Printf.@printf("Refined upper-capacity ratios:  %s\n", string(round.(refinedterminal.ratio[:, end]; digits=5)))
+Printf.@printf("Belief refinement: ratio difference %.3e; government-value difference %.3e\n", maximum(abs, refinedterminal.ratio[1:2:end, :] - terminal.ratio), maximum(abs, refinedterminal.evaluation.u[1:2:end, :] - terminal.evaluation.u))
+
+## Time-dependent solution
+solution = solvenoncommitted(model, aᶜ, grid, t, terminal; tolerance)
+filename = savenoncommitted(noncommittedfilename(), solution)
+Printf.@printf("Time-dependent residual %.3e; hidden gain %.3e\n", maximum(solution.residuals), maximum(solution.gain))
+@info "Saved corrected non-committed equilibrium" filename
+
+## Figures
+CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=16)
+figure = CairoMakie.Figure(size=(1200, 1000))
+CairoMakie.Label(figure[0, 1:6], "Belief discretisation: original and separate transition rates"; fontsize=21)
+for (column, k) in enumerate((1, length(t) ÷ 4 + 1, length(t)))
+    for (row, fields) in enumerate((previous, solution.values))
+        axis = CairoMakie.Axis(figure[row, 2column - 1]; xlabel=L"\phi", ylabel=L"x_c\;[\mathrm{capacity}]", title="$(row == 1 ? "Original" : "Separate rates"); t=$(round(t[k]; digits=1)) years")
+        panel = CairoMakie.heatmap!(axis, grid.φ, grid.xᶜ, reshape(view(fields, :, 5, k), size(grid)); colorrange=(0., 1.), colormap=:viridis)
+        CairoMakie.Colorbar(figure[row, 2column], panel; label=L"\tau^{nc}/\tau^c")
+    end
+end
+axis = CairoMakie.Axis(figure[3, 1:6]; xlabel=L"\phi", ylabel=L"\tau^{nc}/\tau^c", title="Stationary policy at the upper capacity boundary")
+CairoMakie.lines!(axis, grid.φ, ratio[:, end]; label="Original", color="#999999", linestyle=:dash)
+CairoMakie.lines!(axis, grid.φ, terminal.ratio[:, end]; label="Separate rates, $(length(grid.φ)) beliefs", color="#0072B2")
+CairoMakie.lines!(axis, refinedgrid.φ, refinedterminal.ratio[:, end]; label="Separate rates, $(length(refinedgrid.φ)) beliefs", color="#D55E00")
+CairoMakie.axislegend(axis; position=:rt)
+figurefile = joinpath("figures", "noncommitted", splitext(basename(filename))[1] * "-beliefs.png")
+mkpath(dirname(figurefile))
+CairoMakie.save(figurefile, figure)
+@info "Saved belief-grid comparison" figurefile

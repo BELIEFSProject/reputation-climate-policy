@@ -66,3 +66,43 @@ function loadcommittedguess(filename)
     end
     guess, scale
 end
+
+noncommittedfilename() = normpath(joinpath(@__DIR__, "..", "..", "data", "noncommitted", "noncommitted-" * Dates.format(Dates.now(), "yyyymmdd-HHMMSS-sss") * ".jld2"))
+
+"Save the time-dependent equilibrium and its stationary continuation without solver closures."
+function savenoncommitted(filename, solution)
+    if ispath(filename)
+        error("Refusing to overwrite saved results: $(filename).")
+    end
+    mkpath(dirname(filename))
+    JLD2.jldopen(filename, "w") do file
+        file["problem/objective"] = "Non-committed government payoff maximisation with hidden deviations"
+        file["problem/announcement"] = "Given issuance schedule; constant after the terminal date"
+        file["problem/energyaggregation"] = string(typeof(solution.model.energy))
+        file["problem/implementationcost"] = solution.model.government.κτ
+        file["problem/issuancebound"] = solution.model.dirty.η * solution.model.dirty.kᵈ
+        file["problem/horizon"] = last(solution.t)
+        file["problem/tailissuance"] = solution.terminal.parameters.aᶜ
+        file["problem/timemethod"] = "Implicit Euler backwards in calendar time"
+        file["problem/beliefstencil"] = "Separate downward expected-levy and upward hidden-levy rates; central physical diffusion"
+        file["solution/time"] = solution.t
+        file["solution/φ"] = solution.grid.φ
+        file["solution/xᶜ"] = solution.grid.xᶜ
+        file["solution/announcement"] = solution.aᶜ
+        file["solution/values"] = solution.values
+        file["solution/order"] = ["q", "vᵈ", "vᶜ", "u", "τⁿᶜ/τᶜ"]
+        file["solution/scale"] = collect(solution.scale)
+        file["diagnostics/residuals"] = solution.residuals
+        file["diagnostics/hiddengain"] = solution.gain
+        file["diagnostics/upperinvestment"] = solution.upperinvestment
+        file["diagnostics/iterations"] = solution.iterations
+        file["diagnostics/retcodes"] = string.(solution.retcodes)
+        for componentname in fieldnames(typeof(solution.model))
+            component = getfield(solution.model, componentname)
+            for name in fieldnames(typeof(component))
+                file["parameters/$(componentname)/$(name)"] = getfield(component, name)
+            end
+        end
+    end
+    filename
+end
