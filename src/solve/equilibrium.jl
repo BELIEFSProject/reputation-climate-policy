@@ -71,7 +71,7 @@ dirtysupply(z, n, expectedtax, household, firm, dirty) = dirtyoutput(energyprice
 energymarketresidual(z, n, xc, expectedtax, household, firm, dirty) = energydemand(z, n) - xc - dirtysupply(z, n, expectedtax, household, firm, dirty)
 
 "Government welfare flow in the general-equilibrium model."
-function w(n, xd, h, investment, xc, y, household::AbstractHousehold, dirty::DirtyEnergy, clean::CleanEnergy, government::Government, γ)
+function w(n, xd, h, investment, xc, y, household::AbstractHousehold, dirty::DirtyEnergy, clean::CleanEnergy, government::AbstractGovernment, γ)
     νcost = v(n, household)
     y * (1 - γ * (dirty.η * xd - h)) - νcost - government.υ * xd^2 / 2 - clean.c * investment - clean.ξ * investment^2 / 2 - dirty.ζ * h^2 / 2
 end

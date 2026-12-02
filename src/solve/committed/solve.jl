@@ -47,8 +47,32 @@ end
 
 const defjac_alg = BVD.BVPJacobianAlgorithm(ADTypes.AutoSparse(ADTypes.AutoFiniteDiff()))
 const defnlsolve = NonlinearSolve.TrustRegion()
-"Maximise welfare and return (solution, scale); physical states are solution(s) .* scale, with s=t/horizon. Warm starts use welfare costates."
-function solvecommitted(model::AbstractModel, xᶜ₀; horizon=400.0, nodes=81, tolerance=1e-8, initialtax=0.03, adaptive=false, maxiters=200, verbose=true, guess=nothing, jac_alg = defjac_alg, nlsolve = defnlsolve)
+
+function committedguess(model::AbstractModel, xᶜ₀, initialtax)
+    r, clean = model.household.r, model.clean
+    reference = committedstationary(model, initialtax)
+    initial = committedtaxallocation(model, xᶜ₀, reference.vᵈ, reference.vᶜ, clean.c, initialtax)
+    terminalx = max(xᶜ₀, reference.xᶜ)
+    tail, ∂f, ∂g, ∂τ = committedtail(model, terminalx, reference.vᵈ, clean.c)
+    terminalq = tail.pᶜ / r + clean.c * cbrt(eps(one(r)))
+    @closure s -> begin
+        xᶜ = (1 - s) * xᶜ₀ + s * terminalx
+        q = (1 - s) * max(initial.pᶜ / r, clean.c) + s * terminalq
+        SA.SVector(xᶜ, q, (1 - s) * initial.profit / r + s * reference.vᵈ, q * xᶜ, ∂g[1], s * ∂g[3], s * ∂g[2], zero(r))
+    end
+end
+
+function solvecommitted(model::AbstractModel, xᶜ₀; initialtax=0.03, kwargs...)
+    solvecommitted(model, xᶜ₀, committedguess(model, xᶜ₀, initialtax); initialtax, kwargs...)
+end
+
+function solvecommitted(model::AbstractModel, xᶜ₀, previous, previousscale; kwargs...)
+    guess = @closure s -> previous(s) .* previousscale
+    solvecommitted(model, xᶜ₀, guess; kwargs...)
+end
+
+"Maximise welfare from a physical-state initial path; return (solution, scale), with s=t/horizon."
+function solvecommitted(model::AbstractModel, xᶜ₀, guess; horizon=400.0, nodes=81, tolerance=1e-8, initialtax=0.03, adaptive=false, maxiters=200, verbose=true, jac_alg = defjac_alg, nlsolve = defnlsolve)
     @unpack household, firm, dirty, clean = model
 
     started = time_ns()
@@ -63,23 +87,7 @@ function solvecommitted(model::AbstractModel, xᶜ₀; horizon=400.0, nodes=81, 
     parameters = CommittedParameters(model, xᶜ₀, reference.z)
     scaledparameters = ScaledCommittedParameters(parameters, horizon, scale)
 
-    initialguess = if isnothing(guess)
-        initial = committedtaxallocation(model, xᶜ₀, reference.vᵈ, reference.vᶜ, clean.c, initialtax)
-        terminalx = max(xᶜ₀, reference.xᶜ)
-        tail, ∂f, ∂g, ∂τ = committedtail(model, terminalx, reference.vᵈ, clean.c)
-        terminalq = tail.pᶜ / r + clean.c * cbrt(eps(one(r)))
-        @closure (p, s) -> begin
-            xᶜ = (1 - s) * xᶜ₀ + s * terminalx
-            q = (1 - s) * max(initial.pᶜ / r, clean.c) + s * terminalq
-            collect(SA.SVector(xᶜ, q, (1 - s) * initial.profit / r + s * reference.vᵈ, q * xᶜ, ∂g[1], s * ∂g[3], s * ∂g[2], zero(r)) ./ scale)
-        end
-    else
-        previous, previousscale = guess
-        if length(previousscale) != 8
-            error("The warm start must use the eight-variable green-equity system.")
-        end
-        @closure (p, s) -> collect(previous(s) .* previousscale ./ scale)
-    end
+    initialguess = @closure (p, s) -> collect(guess(s) ./ scale)
 
     bvpfunction = SciMLBase.BVPFunction{true}(dynamics!, (initialboundary!, terminalboundary!); bcresid_prototype=(zeros(eltype(scale), 4), zeros(eltype(scale), 4)), twopoint=Val(true))
     bvp = SciMLBase.TwoPointBVProblem(bvpfunction, initialguess, (zero(r), one(r)), scaledparameters; nlls=Val(false))

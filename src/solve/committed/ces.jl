@@ -6,29 +6,10 @@ function energygeometry(model::AbstractModel, xᵈ, xᶜ, vᵈ, vᶜ)
 end
 
 "Bracketed scalar market clearing; taxrule returns the expected levy at the dirty energy price."
-function cesallocation(model::AbstractModel, xᶜ, vᵈ, vᶜ, q, taxrule; bounds=nothing)
+function cesallocation(model::AbstractModel, xᶜ, vᵈ, vᶜ, q, taxrule)
     if model.energy.ρ > 0
-        lower, upper = isnothing(bounds) ? (energygeometry(model, zero(xᶜ), xᶜ, vᵈ, vᶜ), energygeometry(model, model.dirty.kᵈ, xᶜ, vᵈ, vᶜ)) : bounds
-        zlower, zupper = lower.x / lower.n, upper.x / upper.n
-        utilisation = z -> begin
-            z <= zlower && return zero(xᶜ)
-            z >= zupper && return oftype(xᶜ, model.dirty.kᵈ)
-            x = committedgeometry(model, z, vᵈ, vᶜ).x
-            base = ((x / 2)^model.energy.ρ - (1 - model.energy.α) * xᶜ^model.energy.ρ) / model.energy.α
-            clamp(max(base, zero(base))^inv(model.energy.ρ), zero(xᶜ), model.dirty.kᵈ)
-        end
-        residual = z -> begin
-            local xᵈ = utilisation(z)
-            iszero(xᵈ) && return -model.dirty.kᵈ
-            local g = committedgeometry(model, z, vᵈ, vᶜ)
-            local pᵈ = g.p * first(energymarginals(xᵈ, xᶜ, model.energy))
-            xᵈ - dirtyoutput(pᵈ, taxrule(pᵈ), model.dirty)
-        end
-        z = Roots.find_zero(residual, (zlower, zupper), Roots.Brent())
-        xᵈ = utilisation(z)
-        g = committedgeometry(model, z, vᵈ, vᶜ)
-        pᵈ = g.p * first(energymarginals(xᵈ, xᶜ, model.energy))
-        return committedallocationat(model, xᶜ, vᵈ, vᶜ, q, z, taxrule(pᵈ); geometry=g, xᵈ)
+        bounds = (energygeometry(model, zero(xᶜ), xᶜ, vᵈ, vᶜ), energygeometry(model, model.dirty.kᵈ, xᶜ, vᵈ, vᶜ))
+        return cesallocation(model, xᶜ, vᵈ, vᶜ, q, taxrule, bounds)
     end
     residual = @closure xᵈ -> begin
         iszero(xᵈ) && return -model.dirty.kᵈ
@@ -42,12 +23,45 @@ function cesallocation(model::AbstractModel, xᶜ, vᵈ, vᶜ, q, taxrule; bound
     committedallocationat(model, xᶜ, vᵈ, vᶜ, q, g.x / g.n, taxrule(pᵈ); geometry=g, xᵈ)
 end
 
-function committedtaxallocation(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, τ; bounds=nothing) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
-    cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> τ; bounds)
+function cesallocation(model::AbstractModel, xᶜ, vᵈ, vᶜ, q, taxrule, bounds::Tuple)
+    lower, upper = bounds
+    zlower, zupper = lower.x / lower.n, upper.x / upper.n
+    utilisation = z -> begin
+        z <= zlower && return zero(xᶜ)
+        z >= zupper && return oftype(xᶜ, model.dirty.kᵈ)
+        x = committedgeometry(model, z, vᵈ, vᶜ).x
+        base = ((x / 2)^model.energy.ρ - (1 - model.energy.α) * xᶜ^model.energy.ρ) / model.energy.α
+        clamp(max(base, zero(base))^inv(model.energy.ρ), zero(xᶜ), model.dirty.kᵈ)
+    end
+    residual = z -> begin
+        local xᵈ = utilisation(z)
+        iszero(xᵈ) && return -model.dirty.kᵈ
+        local g = committedgeometry(model, z, vᵈ, vᶜ)
+        local pᵈ = g.p * first(energymarginals(xᵈ, xᶜ, model.energy))
+        xᵈ - dirtyoutput(pᵈ, taxrule(pᵈ), model.dirty)
+    end
+    z = Roots.find_zero(residual, (zlower, zupper), Roots.Brent())
+    xᵈ = utilisation(z)
+    g = committedgeometry(model, z, vᵈ, vᶜ)
+    pᵈ = g.p * first(energymarginals(xᵈ, xᶜ, model.energy))
+    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, z, taxrule(pᵈ); geometry=g, xᵈ)
 end
 
-function committedallocation(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, a; bounds=nothing) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
-    allocation = cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> permitprice(a, pᵈ, model.dirty); bounds)
+function committedtaxallocation(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, τ) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
+    cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> τ)
+end
+
+function committedtaxallocation(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, τ, bounds::Tuple) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
+    cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> τ, bounds)
+end
+
+function committedallocation(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, a) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
+    allocation = cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> permitprice(a, pᵈ, model.dirty))
+    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, allocation.z, allocation.τ; xᵈ=allocation.xᵈ, a)
+end
+
+function committedallocation(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, a, bounds::Tuple) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
+    allocation = cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> permitprice(a, pᵈ, model.dirty), bounds)
     committedallocationat(model, xᶜ, vᵈ, vᶜ, q, allocation.z, allocation.τ; xᵈ=allocation.xᵈ, a)
 end
 
@@ -79,10 +93,14 @@ function committedpolicy(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, λq
     xᶜ = max(xᶜ, eps(one(float(xᶜ))))
     vᵈ, vᶜ = max(vᵈ, zero(vᵈ)), max(vᶜ, zero(vᶜ))
     pricecostate = λq + xᶜ * λvᶜ
-    bounds = model.energy.ρ > 0 ? (energygeometry(model, zero(xᶜ), xᶜ, vᵈ, vᶜ), energygeometry(model, model.dirty.kᵈ, xᶜ, vᵈ, vᶜ)) : nothing
-    untaxed = committedtaxallocation(model, xᶜ, vᵈ, vᶜ, q, zero(q); bounds)
+    allocation = if model.energy.ρ > 0
+        bounds = (energygeometry(model, zero(xᶜ), xᶜ, vᵈ, vᶜ), energygeometry(model, model.dirty.kᵈ, xᶜ, vᵈ, vᶜ))
+        @closure a -> committedallocation(model, xᶜ, vᵈ, vᶜ, q, a, bounds)
+    else
+        @closure a -> committedallocation(model, xᶜ, vᵈ, vᶜ, q, a)
+    end
+    untaxed = allocation(model.dirty.η * model.dirty.kᵈ)
     upper = model.dirty.η * untaxed.xᵈ
-    allocation = @closure a -> committedallocation(model, xᶜ, vᵈ, vᶜ, q, a; bounds)
     value = a -> a.payoff - pricecostate * a.pᶜ - λvᵈ * a.profit
     slope = (a, creditbranch, dirtybranch) -> begin
         current = allocation(a)

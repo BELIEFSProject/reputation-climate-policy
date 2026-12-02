@@ -2,11 +2,7 @@ struct Climate{T <: Real}
     γ::T
 end
 
-function Climate(; calibration = Calibration(), γ = calibration.γ)
-    return Climate(promote(γ)...)
-end
-
-Climate(calibration::Calibration; kwargs...) = Climate(; calibration, kwargs...)
+Climate(calibration::Calibration) = Climate(calibration.γ)
 
 
 function d(e, climate::Climate)

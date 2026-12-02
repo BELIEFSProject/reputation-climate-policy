@@ -26,38 +26,60 @@ function policyregions(evaluation; tolerance=1e-6)
     regions
 end
 
+solvenoncommitted(model::AbstractModel, aᶜ, grid::NonCommittedGrid, initial; kwargs...) = solvenoncommitted(model.government, model, aᶜ, grid, initial; kwargs...)
+solvenoncommitted(model::AbstractModel, aᶜ, grid::NonCommittedGrid, initial, guess::NonCommittedEvaluation; kwargs...) = solvenoncommitted(model.government, model, aᶜ, grid, initial, guess; kwargs...)
+solvenoncommitted(model::AbstractModel, aᶜ, grid::NonCommittedGrid, guess::NonCommittedSolution; kwargs...) = solvenoncommitted(model.government, model, aᶜ, grid, guess; kwargs...)
+solvenoncommitted(government::CostlessGovernment, model::AbstractModel, aᶜ, grid::NonCommittedGrid, guess::NonCommittedSolution; kwargs...) = solvenoncommitted(government, model, aᶜ, grid, guess.aⁿᶜ, guess.evaluation; kwargs...)
+
+function solvenoncommitted(government::Government, model::AbstractModel, aᶜ, grid::NonCommittedGrid, guess::NonCommittedSolution; kwargs...)
+    ratio = map(a -> iszero(a.τᶜ) ? zero(a.τᶜ) : a.τⁿᶜ / a.τᶜ, guess.evaluation.allocations)
+    solvenoncommitted(government, model, aᶜ, grid, ratio, guess.evaluation; kwargs...)
+end
+
+noncommittedpolicy(initial::Real, model, aᶜ, grid) = fill(initial, size(grid))
+noncommittedpolicy(initial::AbstractMatrix, model, aᶜ, grid) = copy(initial)
+noncommittedpolicy(initial::Symbol, model, aᶜ, grid) = noncommittedpolicy(Val(initial), model, aᶜ, grid)
+noncommittedpolicy(::Val{:departure}, model, aᶜ, grid) = fill(model.dirty.η * model.dirty.kᵈ, size(grid))
+noncommittedpolicy(::Val{:pooling}, model, aᶜ, grid) = fill(aᶜ, size(grid))
+
+noncommittedratio(initial::Union{Real, AbstractMatrix}, aᶜ) = initial
+noncommittedratio(initial::Symbol, aᶜ) = noncommittedratio(Val(initial), aᶜ)
+noncommittedratio(::Val{:departure}, aᶜ) = zero(aᶜ)
+noncommittedratio(::Val{:pooling}, aᶜ) = one(aᶜ)
+
+"Regular policy equilibrium; initial specifies the conjectured levy ratio."
+function solvenoncommitted(government::Government, model::AbstractModel, aᶜ, grid::NonCommittedGrid, initial; kwargs...)
+    candidate = solvestationarynoncommitted(government, model, aᶜ, grid, noncommittedratio(initial, aᶜ); kwargs...)
+    noncommittedsolution(candidate, model, aᶜ, grid)
+end
+
+function solvenoncommitted(government::Government, model::AbstractModel, aᶜ, grid::NonCommittedGrid, initial, guess::NonCommittedEvaluation; kwargs...)
+    candidate = solvestationarynoncommitted(government, model, aᶜ, grid, noncommittedratio(initial, aᶜ), guess; kwargs...)
+    noncommittedsolution(candidate, model, aᶜ, grid)
+end
+
+function noncommittedsolution(candidate, model, aᶜ, grid)
+    evaluation = candidate.evaluation
+    policy = map(CartesianIndices(candidate.ratio)) do index
+        i, j = Tuple(index)
+        φ = grid.φ[i]
+        isone(φ) ? model.dirty.η * model.dirty.kᵈ : clamp((evaluation.allocations[i, j].allocation.a - φ * aᶜ) / (1 - φ), aᶜ, model.dirty.η * model.dirty.kᵈ)
+    end
+    NonCommittedSolution(policy, evaluation, candidate.closure, candidate.regions, candidate.solution.stats.nsteps)
+end
+
 "Corner active-set candidate; retain indifference, including supplied interior policies."
-function solvenoncommitted(model::AbstractModel, aᶜ; grid=NonCommittedGrid(), initial=:departure, tolerance=1e-7, valuationtolerance=1e-8, maxiters=100, maxvaluationiters=1000, relaxation=0.25, policyrelaxation=1.0, verbose=true, guess=nothing)
-    if !(0 < policyrelaxation <= 1 && tolerance > 0 && maxiters >= 1)
-        throw(ArgumentError("Require positive incentive tolerance and 0<policyrelaxation≤1."))
-    end
-    if model.government.κτ > 0
-        initialratio = initial === :departure ? zero(aᶜ) : initial === :pooling ? one(aᶜ) : oftype(aᶜ, 0.5)
-        valueguess = initial isa NonCommittedSolution ? initial.evaluation : guess
-        candidate = solvestationarynoncommitted(model, aᶜ; grid, initial=initialratio, guess=valueguess, tolerance, maxiters, verbose)
-        evaluation = candidate.evaluation
-        policy = map(CartesianIndices(candidate.ratio)) do index
-            i, j = Tuple(index)
-            φ = grid.φ[i]
-            isone(φ) ? model.dirty.η * model.dirty.kᵈ : clamp((evaluation.allocations[i, j].allocation.a - φ * aᶜ) / (1 - φ), aᶜ, model.dirty.η * model.dirty.kᵈ)
-        end
-        return NonCommittedSolution(policy, evaluation, candidate.closure, candidate.regions, candidate.solution.stats.nsteps)
-    end
+function solvenoncommitted(government::CostlessGovernment, model::AbstractModel, aᶜ, grid::NonCommittedGrid, initial; valuationtolerance=1e-8, maxvaluationiters=1000, relaxation=0.25, kwargs...)
+    policy = noncommittedpolicy(initial, model, aᶜ, grid)
+    policy[1, :] .= model.dirty.η * model.dirty.kᵈ
+    policy[end, :] .= aᶜ
+    guess = evaluatenoncommitted(model, aᶜ, policy, grid; tolerance=valuationtolerance, maxiters=maxvaluationiters, relaxation, verbose=false)
+    solvenoncommitted(government, model, aᶜ, grid, policy, guess; valuationtolerance, maxvaluationiters, relaxation, kwargs...)
+end
+
+function solvenoncommitted(government::CostlessGovernment, model::AbstractModel, aᶜ, grid::NonCommittedGrid, initial, guess::NonCommittedEvaluation; tolerance=1e-7, valuationtolerance=1e-8, maxiters=100, maxvaluationiters=1000, relaxation=0.25, policyrelaxation=1.0, verbose=true)
     upper = model.dirty.η * model.dirty.kᵈ
-    dimensions = (length(grid.φ), length(grid.xᶜ))
-    policy = if initial isa NonCommittedSolution
-        guess = initial.evaluation
-        copy(initial.aⁿᶜ)
-    elseif initial isa AbstractMatrix
-        copy(initial)
-    elseif initial === :departure || initial === :pooling || initial isa Real
-        fill(initial === :departure ? upper : initial === :pooling ? aᶜ : initial, dimensions)
-    else
-        throw(ArgumentError("Initial policy must be :departure, :pooling, issuance, a matrix or a previous solution."))
-    end
-    if size(policy) != dimensions
-        throw(ArgumentError("The initial policy must match the grid."))
-    end
+    policy = noncommittedpolicy(initial, model, aᶜ, grid)
     T = promote_type(eltype(grid.φ), typeof(aᶜ), typeof(model.household.r))
     policy = Matrix{T}(policy)
     # Boundary selections: no policy at φ=0; the unidentified action at φ=1 is set to aᶜ.
@@ -65,7 +87,7 @@ function solvenoncommitted(model::AbstractModel, aᶜ; grid=NonCommittedGrid(), 
     policy[end, :] .= aᶜ
     gap, residual = T(Inf), T(Inf)
     for iteration in 1:maxiters
-        evaluation = evaluatenoncommitted(model, aᶜ, policy; grid, tolerance=valuationtolerance, maxiters=maxvaluationiters, relaxation, verbose=false, guess)
+        evaluation = evaluatenoncommitted(model, aᶜ, policy, grid, guess; tolerance=valuationtolerance, maxiters=maxvaluationiters, relaxation, verbose=false)
         complementarity = policycomplementarity(evaluation)
         gap, residual = maximum(evaluation.gain), maximum(abs, complementarity)
         if verbose

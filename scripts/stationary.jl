@@ -35,12 +35,14 @@ aᶜ = 0.10 # Illustrative constant issuance; no commitment problem is reoptimis
 
 ## Numerical inputs
 # Positive implementation costs identify a regular policy at every node; no singular mask is imposed.
-grid = NonCommittedGrid(; beliefs=7, capacities=13, lower=0.05, upper=3.0)
+φ = range(0., 1., 7)
+xᶜ = range(0.05, 3., 13)
+grid = NonCommittedGrid(φ, xᶜ)
 tolerance = 1e-7
 
 ## Solve
 # check=false retains an unsuccessful candidate for inspection; converged still requires every check.
-candidate = solvestationarynoncommitted(model, aᶜ; grid, initial=0.5, tolerance, maxiters=100, check=false)
+candidate = solvestationarynoncommitted(model, aᶜ, grid, 0.5; tolerance, maxiters=100, check=false)
 evaluation = candidate.evaluation
 
 ## Diagnostics

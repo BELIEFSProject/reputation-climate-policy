@@ -1,16 +1,5 @@
 "Public allocation: average induced permit prices after applying each type's pricing rule."
-function noncommittedallocation(model::AbstractModel, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, aⁿᶜ=model.dirty.η * model.dirty.kᵈ)
-    if !(0 <= φ <= 1 && 0 <= aᶜ <= aⁿᶜ <= model.dirty.η * model.dirty.kᵈ)
-        throw(DomainError((φ, aᶜ, aⁿᶜ), "Require a valid belief and ordered admissible issuance."))
-    end
-    if model.energy isa CESEnergy
-        taxrule = pᵈ -> expectedtax(permitprice(aᶜ, pᵈ, model.dirty), permitprice(aⁿᶜ, pᵈ, model.dirty), φ)
-        public = cesallocation(model, xᶜ, vᵈ, vᶜ, q, taxrule)
-        τᶜ, τⁿᶜ = permitprice(aᶜ, public.pᵈ, model.dirty), permitprice(aⁿᶜ, public.pᵈ, model.dirty)
-        allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, public.z, public.τ; xᵈ=public.xᵈ, a=φ * aᶜ + (1 - φ) * aⁿᶜ)
-        σφ = beliefdiffusion(φ, τᶜ, τⁿᶜ, model.signal)
-        return NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, beliefdrift(τⁿᶜ, allocation.τ, σφ, model.signal))...)
-    end
+function noncommittedallocation(model::AbstractModel{H, F, AdditiveEnergy}, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, aⁿᶜ) where {H <: AbstractHousehold, F <: AbstractFirm}
     residual = @closure z -> begin
         local g = committedgeometry(model, z, vᵈ, vᶜ)
         local τᶜ = permitprice(aᶜ, g.p, model.dirty)
@@ -29,31 +18,28 @@ function noncommittedallocation(model::AbstractModel, φ, xᶜ, vᵈ, vᶜ, q, a
     NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, bφ)...)
 end
 
-function noncommittedallocations(model, grid, values, aᶜ, aⁿᶜ=nothing; levyratio=false)
+function noncommittedallocation(model::AbstractModel{H, F, E}, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, aⁿᶜ) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
+    taxrule = pᵈ -> expectedtax(permitprice(aᶜ, pᵈ, model.dirty), permitprice(aⁿᶜ, pᵈ, model.dirty), φ)
+    public = cesallocation(model, xᶜ, vᵈ, vᶜ, q, taxrule)
+    τᶜ, τⁿᶜ = permitprice(aᶜ, public.pᵈ, model.dirty), permitprice(aⁿᶜ, public.pᵈ, model.dirty)
+    allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, public.z, public.τ; xᵈ=public.xᵈ, a=φ * aᶜ + (1 - φ) * aⁿᶜ)
+    σφ = beliefdiffusion(φ, τᶜ, τⁿᶜ, model.signal)
+    NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, beliefdrift(τⁿᶜ, allocation.τ, σφ, model.signal))...)
+end
+
+noncommittedallocations(model, grid, values, aᶜ, policy) = noncommittedallocations(noncommittedallocation, model, grid, values, aᶜ, policy)
+
+function noncommittedallocations(allocation::F, model, grid, values, aᶜ, policy) where F
     beliefs = length(grid.φ)
-    map(CartesianIndices((beliefs, length(grid.xᶜ)))) do index
+    map(CartesianIndices(size(grid))) do index
         i, j = Tuple(index)
         k = i + (j - 1) * beliefs
-        issuance = isnothing(aⁿᶜ) ? model.dirty.η * model.dirty.kᵈ : aⁿᶜ[i, j]
-        levyratio ? noncommittedtaxallocation(model, grid.φ[i], grid.xᶜ[j], values[k, 2], values[k, 3], values[k, 1], aᶜ, issuance) : noncommittedallocation(model, grid.φ[i], grid.xᶜ[j], values[k, 2], values[k, 3], values[k, 1], aᶜ, issuance)
+        allocation(model, grid.φ[i], grid.xᶜ[j], values[k, 2], values[k, 3], values[k, 1], aᶜ, policy[i, j])
     end
 end
 
 "Public equilibrium for a conjectured levy ratio τⁿᶜ/τᶜ; the announcement fixes issuance."
-function noncommittedtaxallocation(model::AbstractModel, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, ratio)
-    if !(0 <= φ <= 1 && 0 <= aᶜ <= model.dirty.η * model.dirty.kᵈ && 0 <= ratio <= 1)
-        throw(DomainError((φ, aᶜ, ratio), "Require a valid belief, admissible committed issuance and 0≤τⁿᶜ/τᶜ≤1."))
-    end
-    if model.energy isa CESEnergy
-        public = cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> expectedtax(permitprice(aᶜ, pᵈ, model.dirty), ratio * permitprice(aᶜ, pᵈ, model.dirty), φ))
-        τᶜ = permitprice(aᶜ, public.pᵈ, model.dirty)
-        τⁿᶜ = ratio * τᶜ
-        xᵈ = dirtyoutput(public.pᵈ, τⁿᶜ, model.dirty)
-        aⁿᶜ = iszero(τᶜ) || isone(ratio) ? aᶜ : iszero(τⁿᶜ) ? model.dirty.η * model.dirty.kᵈ : model.dirty.η * xᵈ - dirtyabatement(τⁿᶜ, xᵈ, model.dirty)
-        allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, public.z, public.τ; xᵈ=public.xᵈ, a=φ * aᶜ + (1 - φ) * aⁿᶜ)
-        σφ = beliefdiffusion(φ, τᶜ, τⁿᶜ, model.signal)
-        return NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, beliefdrift(τⁿᶜ, allocation.τ, σφ, model.signal))...)
-    end
+function noncommittedtaxallocation(model::AbstractModel{H, F, AdditiveEnergy}, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, ratio) where {H <: AbstractHousehold, F <: AbstractFirm}
     residual = @closure z -> begin
         local g = committedgeometry(model, z, vᵈ, vᶜ)
         local τᶜ = permitprice(aᶜ, g.p, model.dirty)
@@ -71,4 +57,15 @@ function noncommittedtaxallocation(model::AbstractModel, φ, xᶜ, vᵈ, vᶜ, q
     σφ = beliefdiffusion(φ, τᶜ, τⁿᶜ, model.signal)
     bφ = beliefdrift(τⁿᶜ, τ, σφ, model.signal)
     NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, bφ)...)
+end
+
+function noncommittedtaxallocation(model::AbstractModel{H, F, E}, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, ratio) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
+    public = cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> expectedtax(permitprice(aᶜ, pᵈ, model.dirty), ratio * permitprice(aᶜ, pᵈ, model.dirty), φ))
+    τᶜ = permitprice(aᶜ, public.pᵈ, model.dirty)
+    τⁿᶜ = ratio * τᶜ
+    xᵈ = dirtyoutput(public.pᵈ, τⁿᶜ, model.dirty)
+    aⁿᶜ = iszero(τᶜ) || isone(ratio) ? aᶜ : iszero(τⁿᶜ) ? model.dirty.η * model.dirty.kᵈ : model.dirty.η * xᵈ - dirtyabatement(τⁿᶜ, xᵈ, model.dirty)
+    allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, public.z, public.τ; xᵈ=public.xᵈ, a=φ * aᶜ + (1 - φ) * aⁿᶜ)
+    σφ = beliefdiffusion(φ, τᶜ, τⁿᶜ, model.signal)
+    NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, beliefdrift(τⁿᶜ, allocation.τ, σφ, model.signal))...)
 end

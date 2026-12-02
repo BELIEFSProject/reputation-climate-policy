@@ -2,35 +2,36 @@ include("types.jl")
 include("equilibrium.jl")
 include("operator.jl")
 
-"Evaluate a stationary issuance conjecture, without changing the government's policy."
-function evaluatenoncommitted(model::AbstractModel, aᶜ, aⁿᶜ; grid=NonCommittedGrid(), tolerance=1e-8, maxiters=1000, relaxation=0.25, verbose=true, guess=nothing, levyratio=false)
-    if !(0 <= aᶜ <= model.dirty.η * model.dirty.kᵈ && tolerance > 0 && 0 < relaxation <= 1)
-        throw(ArgumentError("Require admissible committed issuance and positive numerical tolerances."))
-    end
+evaluatenoncommitted(model::AbstractModel, aᶜ, policy, grid::NonCommittedGrid; kwargs...) = evaluatenoncommitted(noncommittedallocation, model, aᶜ, policy, grid; kwargs...)
+evaluatenoncommitted(model::AbstractModel, aᶜ, policy, grid::NonCommittedGrid, guess::NonCommittedEvaluation; kwargs...) = evaluatenoncommitted(noncommittedallocation, model, aᶜ, policy, grid, guess; kwargs...)
+
+function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ, grid::NonCommittedGrid; kwargs...) where F
     T = promote_type(eltype(grid.φ), typeof(model.household.r), typeof(aᶜ))
     r = model.household.r
-    beliefs, capacities = length(grid.φ), length(grid.xᶜ)
-    capacity = repeat(grid.xᶜ; inner=beliefs)
-    lower, upper = levyratio ? (zero(aᶜ), one(aᶜ)) : (aᶜ, model.dirty.η * model.dirty.kᵈ)
-    if size(aⁿᶜ) != (beliefs, capacities) || !all(a -> lower <= a <= upper, aⁿᶜ)
-        throw(ArgumentError("The policy must match the grid and its issuance or levy-ratio bounds."))
-    end
+    beliefs, capacities = size(grid)
     values = zeros(T, beliefs * capacities, 3)
     values[:, 1] .= model.clean.c
     values[:, 2] .= model.dirty.γᵈ * model.dirty.kᵈ^2 / (2r)
     values[:, 3] .= repeat(model.clean.c .* grid.xᶜ; inner=beliefs)
-    if !isnothing(guess)
-        if size(guess.q) != (beliefs, capacities)
-            throw(ArgumentError("The valuation guess must match the current grid."))
-        end
-        values .= hcat(vec(guess.q), vec(guess.vᵈ), vec(guess.vᶜ))
-    end
+    evaluatenoncommitted(allocation, model, aᶜ, aⁿᶜ, grid, values; kwargs...)
+end
+
+function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ, grid::NonCommittedGrid, guess::NonCommittedEvaluation; kwargs...) where F
+    values = hcat(vec(guess.q), vec(guess.vᵈ), vec(guess.vᶜ))
+    evaluatenoncommitted(allocation, model, aᶜ, aⁿᶜ, grid, values; kwargs...)
+end
+
+"Evaluate a stationary issuance conjecture, without changing the government's policy."
+function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ, grid::NonCommittedGrid, values::AbstractMatrix; tolerance=1e-8, maxiters=1000, relaxation=0.25, verbose=true) where F
+    T, r = eltype(values), model.household.r
+    beliefs, capacities = size(grid)
+    capacity = repeat(grid.xᶜ; inner=beliefs)
     residuals = SA.SVector{3, T}(Inf, Inf, Inf)
     for iteration in 1:maxiters
         if minimum(values) < 0 || !all(isfinite, values)
             error("Private policy evaluation left the admissible value range; reduce relaxation.")
         end
-        allocations = noncommittedallocations(model, grid, values, aᶜ, aⁿᶜ; levyratio)
+        allocations = noncommittedallocations(allocation, model, grid, values, aᶜ, aⁿᶜ)
         generator = noncommittedgenerator(model, grid, allocations)
         # Value the non-negative installation option vᶜ-qxᶜ, preserving the continuous-time product rule on the grid.
         flows = hcat(map(a -> a.allocation.pᶜ, vec(allocations)), map(a -> a.allocation.profit, vec(allocations)), map(a -> model.clean.ξ * a.allocation.investment^2 / 2, vec(allocations)))
@@ -46,7 +47,7 @@ function evaluatenoncommitted(model::AbstractModel, aᶜ, aⁿᶜ; grid=NonCommi
             if upperinvestment > tolerance
                 error("Investment remains positive at the upper capacity boundary; enlarge the capacity domain.")
             end
-            ncgenerator = noncommittedgenerator(model, grid, allocations; measure=:noncommitted)
+            ncgenerator = noncommittedgenerator(Val(:noncommitted), model, grid, allocations)
             welfare = map(a -> governmentpayoff(a.allocation.welfare, a.τⁿᶜ, model.government), vec(allocations))
             u = (r * LA.I - ncgenerator) \ welfare
             governmentresidual = maximum(abs, welfare + ncgenerator * u - r * u)
@@ -68,9 +69,14 @@ function evaluatenoncommitted(model::AbstractModel, aᶜ, aⁿᶜ; grid=NonCommi
 end
 
 "Evaluate the stationary full-departure benchmark using the shared policy evaluator."
-function solvefulldeparture(model::AbstractModel, aᶜ; grid=NonCommittedGrid(), kwargs...)
-    policy = fill(model.dirty.η * model.dirty.kᵈ, length(grid.φ), length(grid.xᶜ))
-    evaluatenoncommitted(model, aᶜ, policy; grid, kwargs...)
+function solvefulldeparture(model::AbstractModel, aᶜ, grid::NonCommittedGrid; kwargs...)
+    policy = fill(model.dirty.η * model.dirty.kᵈ, size(grid))
+    evaluatenoncommitted(model, aᶜ, policy, grid; kwargs...)
+end
+
+function solvefulldeparture(model::AbstractModel, aᶜ, grid::NonCommittedGrid, guess::NonCommittedEvaluation; kwargs...)
+    policy = fill(model.dirty.η * model.dirty.kᵈ, size(grid))
+    evaluatenoncommitted(model, aᶜ, policy, grid, guess; kwargs...)
 end
 
 include("policy.jl")

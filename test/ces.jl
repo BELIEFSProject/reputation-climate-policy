@@ -31,6 +31,8 @@ include("../src/solve/nopolicy/solve.jl")
 
 @testset "CES bundle, prices and government implementation cost" begin
     model = GeneralEquilibriumModel(Calibration())
+    @test model.government isa Government
+    @test model.government isa AbstractGovernment
     @test model.energy isa CESEnergy
     @test EnergyAggregate(Calibration(; ρᵉ=1.0)) isa AdditiveEnergy
     for ρ in (-0.5, 0.0, 0.5, 0.9)
@@ -73,8 +75,8 @@ end
     @test noncommittedlevy(0., 0.2, 1., model.government, model.signal) == 0
     @test noncommittedlevy(1., 0.2, 1., model.government, model.signal) == 0
     @test noncommittedlevy(0.5, 0.2, -1., model.government, model.signal) == 0
-    grid = NonCommittedGrid(; beliefs=5, capacities=9)
-    pooling = evaluatenoncommitted(model, 0.1, fill(0.1, 5, 9); grid, verbose=false)
+    grid = NonCommittedGrid(range(0., 1., 5), range(0.05, 3., 9))
+    pooling = evaluatenoncommitted(model, 0.1, fill(0.1, size(grid)), grid; verbose=false)
     @test maximum(pooling.residuals) <= 1e-8
     @test maximum(pooling.gain) > 1e-5
     @test pooling.gain[1, :] ≈ map(a -> policycost(a.τⁿᶜ, model.government), pooling.allocations[1, :])
@@ -125,11 +127,11 @@ end
 
 @testset "Common monotone government stencil under hidden deviations" begin
     model = GeneralEquilibriumModel(Calibration())
-    grid = NonCommittedGrid(; beliefs=5, capacities=9)
+    grid = NonCommittedGrid(range(0., 1., 5), range(0.05, 3., 9))
     nodes = length(grid.φ) * length(grid.xᶜ)
     values = hcat(fill(4.5, nodes), fill(0.6, nodes), model.clean.c .* repeat(grid.xᶜ; inner=length(grid.φ)))
-    allocations = noncommittedallocations(model, grid, values, 0.1, fill(0.4, length(grid.φ), length(grid.xᶜ)); levyratio=true)
-    operators = map(measure -> noncommittedgenerator(model, grid, allocations; measure), (:noncommitted, :departure, :deviation))
+    allocations = noncommittedallocations(noncommittedtaxallocation, model, grid, values, 0.1, fill(0.4, size(grid)))
+    operators = map(measure -> noncommittedgenerator(Val(measure), model, grid, allocations), (:noncommitted, :departure, :deviation))
     for operator in operators
         @test maximum(abs, operator * ones(nodes)) <= 1e-12
         offdiagonal = operator - LA.Diagonal(LA.diag(operator))
@@ -146,8 +148,13 @@ end
 
 @testset "CES stationary policy and zero-reputation boundary" begin
     model = GeneralEquilibriumModel(Calibration())
-    grid = NonCommittedGrid(; beliefs=13, capacities=25)
-    candidate = solvestationarynoncommitted(model, 0.1; grid, initial=0.5, verbose=false)
+    φ = range(0., 1., 13)
+    xᶜ = range(0.05, 3., 25)
+    grid = NonCommittedGrid(φ, xᶜ)
+    @test size(grid) == (13, 25)
+    @test grid.φ === φ
+    @test grid.xᶜ === xᶜ
+    candidate = solvestationarynoncommitted(model, 0.1, grid, 0.5; verbose=false)
     @test candidate.converged
     @test SciMLBase.successful_retcode(candidate.solution)
     @test maximum(candidate.residuals) <= 1e-7
@@ -174,9 +181,9 @@ end
     end
     boundaryerror = maximum(x -> maximum(abs, x), errors)
     boundaryerrors = map((2, 4)) do refinement
-        refinedgrid = NonCommittedGrid(; beliefs=3, capacities=refinement * (length(grid.xᶜ) - 1) + 1, lower=first(grid.xᶜ), upper=last(grid.xᶜ))
+        refinedgrid = NonCommittedGrid(range(0., 1., 3), range(first(grid.xᶜ), last(grid.xᶜ), refinement * (length(grid.xᶜ) - 1) + 1))
         upper = model.dirty.η * model.dirty.kᵈ
-        autonomous = evaluatenoncommitted(model, upper, fill(upper, length(refinedgrid.φ), length(refinedgrid.xᶜ)); grid=refinedgrid, verbose=false)
+        autonomous = evaluatenoncommitted(model, upper, fill(upper, size(refinedgrid)), refinedgrid; verbose=false)
         refinederrors = map(eachindex(investing)) do k
             j = refinement * (investing[k] - 1) + 1
             (SA.SVector(autonomous.q[1, j], autonomous.vᵈ[1, j], autonomous.vᶜ[1, j]) - privatevalues[k]) ./ max.(abs.(privatevalues[k]), one(eltype(steady)))

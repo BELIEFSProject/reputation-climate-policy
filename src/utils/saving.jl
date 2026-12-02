@@ -1,7 +1,16 @@
 committedfilename() = normpath(joinpath(@__DIR__, "..", "..", "data", "committed", "committed-" * Dates.format(Dates.now(), "yyyymmdd-HHMMSS-sss") * ".jld2"))
 
+savecommitted(filename, solution, scale, model) = savecommitted(file -> nothing, filename, solution, scale, model)
+
+function savecommitted(filename, solution, scale, model, valuations, valuationresiduals)
+    savecommitted(filename, solution, scale, model) do file
+        file["diagnostics/valuations"] = collect(valuations)
+        file["diagnostics/valuationresiduals"] = collect(valuationresiduals)
+    end
+end
+
 "Save physical paths and model primitives without serialising solver closures."
-function savecommitted(filename, solution, scale, model; valuations=nothing, valuationresiduals=nothing)
+function savecommitted(diagnostics::F, filename, solution, scale, model) where F
     if ispath(filename)
         error("Refusing to overwrite saved results: $(filename).")
     end
@@ -24,12 +33,7 @@ function savecommitted(filename, solution, scale, model; valuations=nothing, val
         file["solution/order"] = ["xᶜ", "q", "vᵈ", "vᶜ", "λxᶜ", "λq", "λvᵈ", "λvᶜ"]
         file["diagnostics/retcode"] = string(solution.retcode)
         file["diagnostics/residual"] = maximum(abs, solution.resid)
-        if !isnothing(valuations)
-            file["diagnostics/valuations"] = collect(valuations)
-        end
-        if !isnothing(valuationresiduals)
-            file["diagnostics/valuationresiduals"] = collect(valuationresiduals)
-        end
+        diagnostics(file)
         for name in fieldnames(eltype(allocations))
             file["solution/allocation/$(name)"] = map(a -> getfield(a, name), allocations)
         end

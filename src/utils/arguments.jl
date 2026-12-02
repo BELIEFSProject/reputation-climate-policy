@@ -62,40 +62,24 @@ function parameterargumentsettings()
     return settings
 end
 
-function parseparameterarguments(args = ARGS)
+function parseparameterarguments(args)
     ArgParse.parse_args(args, parameterargumentsettings(); as_symbols = true)
 end
 
-function parameterkwargs(parsed, fields)
-    kwargs = Dict{Symbol, Float64}()
+parameter(parsed, field, default) = something(get(parsed, field, nothing), default)
 
-    for field in fields
-        value = get(parsed, field, nothing)
+initmodels(args::AbstractVector, calibration::Calibration) = initmodels(parseparameterarguments(args), calibration)
+initmodels(calibration::Calibration) = initmodels(String[], calibration)
 
-        if !isnothing(value)
-            kwargs[field] = value
-        end
-    end
+function initmodels(parsed::AbstractDict, calibration::Calibration)
+    firm = Firm(parameter(parsed, :A, calibration.A), parameter(parsed, :α, calibration.α), parameter(parsed, :ρ, calibration.ρ))
+    household = Household(parameter(parsed, :ν, calibration.ν), parameter(parsed, :ϕ, calibration.ϕ), parameter(parsed, :r, calibration.r))
+    κᵇ = parameter(parsed, :κᵇ, calibration.κᵇ)
+    τ̄ = parameter(parsed, :τ̄, calibration.τ̄ / calibration.taxfactor) * calibration.taxfactor
+    government = iszero(calibration.κτ) ? CostlessGovernment(κᵇ, τ̄, calibration.υ) : Government(κᵇ, τ̄, calibration.υ, calibration.κτ)
 
-    return kwargs
-end
-
-initmodels(args = ARGS; calibration = Calibration()) = initmodels(parseparameterarguments(args); calibration)
-initmodels(calibration::Calibration) = initmodels(String[]; calibration)
-
-function initmodels(parsed::AbstractDict; calibration = Calibration())
-    firmkwargs = parameterkwargs(parsed, (:A, :α, :ρ))
-    firm = Firm(; calibration, firmkwargs...)
-    householdkwargs = parameterkwargs(parsed, (:ν, :ϕ, :r))
-    household = Household(; calibration, householdkwargs...)
-    governmentkwargs = parameterkwargs(parsed, (:κᵇ, :τ̄))
-    if haskey(governmentkwargs, :τ̄)
-        governmentkwargs[:τ̄] *= calibration.taxfactor
-    end
-    government = Government(; calibration, governmentkwargs...)
-
-    signal = Signal(; calibration, parameterkwargs(parsed, (:ϵ, :σ))...)
-    climate = Climate(; calibration, parameterkwargs(parsed, (:γ, ))...)
+    signal = Signal(parameter(parsed, :ϵ, calibration.ϵ), parameter(parsed, :σ, calibration.σ))
+    climate = Climate(parameter(parsed, :γ, calibration.γ))
 
     return household, firm, government, signal, climate
 end

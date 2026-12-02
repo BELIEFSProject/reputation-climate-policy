@@ -61,7 +61,7 @@ if maximum(abs, valuationresiduals) > 1e-3
 end
 
 ## Save
-filename = savecommitted(committedfilename(), solution, scale, model; valuations, valuationresiduals)
+filename = savecommitted(committedfilename(), solution, scale, model, valuations, valuationresiduals)
 @info "Saved committed solution" filename
 
 ## Figures

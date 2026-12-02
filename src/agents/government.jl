@@ -1,20 +1,36 @@
-struct Government{T <: Real}
+abstract type AbstractGovernment{T <: Real} end
+
+struct Government{T <: Real} <: AbstractGovernment{T}
     κᵇ::T
     τ̄::T
     υ::T # Welfare weight on dirty operating costs; γᵈ gives the resource-cost benchmark.
     κτ::T # Private enforcement cost, shared by committed and non-committed governments.
 end
 
-function Government(; calibration = Calibration(), κᵇ = calibration.κᵇ, τ̄ = calibration.τ̄, υ = calibration.υ, κτ = calibration.κτ)
-    κτ >= 0 || throw(ArgumentError("The implementation-cost coefficient must be non-negative."))
-    Government(promote(κᵇ, τ̄, υ, κτ)...)
+struct CostlessGovernment{T <: Real} <: AbstractGovernment{T}
+    κᵇ::T
+    τ̄::T
+    υ::T
+    κτ::T
 end
 
-Government(calibration::Calibration; kwargs...) =
-    Government(; calibration, kwargs...)
+Government(κᵇ, τ̄, υ, κτ) = Government(promote(κᵇ, τ̄, υ, κτ)...)
+
+function Government(calibration::Calibration)
+    parameters = (calibration.κᵇ, calibration.τ̄, calibration.υ, calibration.κτ)
+    iszero(calibration.κτ) ? CostlessGovernment(parameters...) : Government(parameters...)
+end
+
+function CostlessGovernment(κᵇ, τ̄, υ)
+    parameters = promote(κᵇ, τ̄, υ)
+    CostlessGovernment(parameters..., zero(first(parameters)))
+end
+
+CostlessGovernment(calibration::Calibration) = CostlessGovernment(calibration.κᵇ, calibration.τ̄, calibration.υ)
 
 policycost(τ, government::Government) = government.κτ * τ^2 / 2
-governmentpayoff(welfare, τ, government::Government) = welfare - policycost(τ, government)
+policycost(τ, government::CostlessGovernment) = zero(τ)
+governmentpayoff(welfare, τ, government::AbstractGovernment) = welfare - policycost(τ, government)
 
 "Interior first-order condition with the public filter fixed during a hidden deviation."
 function noncommittedlevy(φ, τᶜ, ∂φu, government::Government, signal::Signal)

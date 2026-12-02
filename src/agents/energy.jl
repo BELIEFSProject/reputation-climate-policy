@@ -9,9 +9,6 @@ end
 
 function EnergyAggregate(calibration::Calibration)
     α, ρ = calibration.αᵉ, calibration.ρᵉ
-    if !(0 < α < 1 && ρ <= 1)
-        throw(ArgumentError("Require 0<αᵉ<1 and ρᵉ≤1 for the energy CES."))
-    end
     isone(ρ) && α == one(α) / 2 ? AdditiveEnergy() : CESEnergy(α, ρ)
 end
 
@@ -57,12 +54,8 @@ struct DirtyEnergy{T <: Real} <: AbstractDirtyEnergy{T}
     ζ::T
 end
 
-function DirtyEnergy(; calibration = Calibration(), kᵈ = calibration.kᵈ, γᵈ = calibration.γᵈ, η = calibration.η, ζ = calibration.ζ)
-    return DirtyEnergy(promote(kᵈ, γᵈ, η, ζ)...)
-end
-
-DirtyEnergy(calibration::Calibration; kwargs...) =
-    DirtyEnergy(; calibration, kwargs...)
+DirtyEnergy(kᵈ, γᵈ, η, ζ) = DirtyEnergy(promote(kᵈ, γᵈ, η, ζ)...)
+DirtyEnergy(calibration::Calibration) = DirtyEnergy(calibration.kᵈ, calibration.γᵈ, calibration.η, calibration.ζ)
 
 function dirtyoutput(p, expectedtax, de::DirtyEnergy)
     clamp(max((p - de.η * expectedtax) / de.γᵈ, p / (de.γᵈ + de.ζ * de.η^2)), zero(p + expectedtax), de.kᵈ)
@@ -86,9 +79,6 @@ end
 
 "Inverse permit demand at a given energy price; zero prices allow excess issuance."
 function permitprice(a, p, de::DirtyEnergy)
-    if a < 0
-        throw(DomainError(a, "Permit issuance must be non-negative."))
-    end
     max(min(de.ζ * (de.η * p - de.γᵈ * a) / (de.γᵈ + de.ζ * de.η^2), de.ζ * (de.η * de.kᵈ - a)), zero(a + p))
 end
 
@@ -99,14 +89,8 @@ struct CleanEnergy{T <: Real} <: AbstractCleanEnergy{T}
     ξ::T
 end
 
-function CleanEnergy(; calibration = Calibration(),
-                     c = calibration.cˣ,
-                     ξ = calibration.ξˣ)
-    return CleanEnergy(promote(c, ξ)...)
-end
-
-CleanEnergy(calibration::Calibration; kwargs...) =
-    CleanEnergy(; calibration, kwargs...)
+CleanEnergy(c, ξ) = CleanEnergy(promote(c, ξ)...)
+CleanEnergy(calibration::Calibration) = CleanEnergy(calibration.cˣ, calibration.ξˣ)
 
 function cleaninvestment(qᵉ, ce::CleanEnergy)
     max((qᵉ - ce.c) / ce.ξ, 0)

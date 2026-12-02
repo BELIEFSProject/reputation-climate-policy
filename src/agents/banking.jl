@@ -10,11 +10,8 @@ struct Bank{T <: Real} <: AbstractBank{T}
     δᴸ::T
 end
 
-function Bank(; calibration = Calibration(), k̄ = calibration.k̄, θ = calibration.θ, θᶜ = calibration.θᶜ, κₗ = calibration.κₗ, κᵈ = calibration.κᵈᵇ, κᶜ = calibration.κᶜᵇ, δᴸ = calibration.δᴸ)
-    Bank(promote(k̄, θ, θᶜ, κₗ, κᵈ, κᶜ, δᴸ)...)
-end
-
-Bank(calibration::Calibration; kwargs...) = Bank(; calibration, kwargs...)
+Bank(k̄, θ, θᶜ, κₗ, κᵈ, κᶜ, δᴸ) = Bank(promote(k̄, θ, θᶜ, κₗ, κᵈ, κᶜ, δᴸ)...)
+Bank(calibration::Calibration) = Bank(calibration.k̄, calibration.θ, calibration.θᶜ, calibration.κₗ, calibration.κᵈᵇ, calibration.κᶜᵇ, calibration.δᴸ)
 
 "Total bank equity, including fixed ownership shares in both energy sectors."
 bankequity(vᵈ, vᶜ, bank::Bank) = bank.k̄ + bank.θ * vᵈ + bank.θᶜ * vᶜ

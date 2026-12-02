@@ -4,14 +4,11 @@ struct Household{T <: Real} <: AbstractHousehold{T}
     ϕ::T
     r::T
 
-    function Household(; calibration = Calibration(), ν = calibration.ν, ϕ = calibration.ϕ, r = calibration.r)
+    function Household(ν, ϕ, r)
         ν, ϕ, r = promote(ν, ϕ, r)
         isone(ϕ) ? LinearHousehold(ν, r) : new{typeof(ν)}(ν, ϕ, r)
     end
 
-    function Household(ν, ϕ, r)
-        Household(; ν, ϕ, r)
-    end
 end
 
 
@@ -49,7 +46,7 @@ n′(ω, household::LinearHousehold) = n′(household)
 inversefrisch(household::Household) = household.ϕ
 inversefrisch(::LinearHousehold) = 1
 
-Household(calibration::Calibration; kwargs...) = Household(; calibration, kwargs...)
+Household(calibration::Calibration) = Household(calibration.ν, calibration.ϕ, calibration.r)
 
 "Unconstrained labour-market-clearing condition at energy-labour ratio `z`."
 function unconstrainedlabour(z, household::LinearHousehold, firm::CESFirm, r, δᴸ)

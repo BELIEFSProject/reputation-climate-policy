@@ -18,28 +18,13 @@ end
 
 const Firm = CESFirm
 
-function CESFirm(; calibration = Calibration(), A = calibration.A,
-                 α = calibration.α, ρ = calibration.ρ)
-    return CESFirm(promote(A, α, ρ)...)
-end
+CESFirm(A, α, ρ) = CESFirm(promote(A, α, ρ)...)
+CobbDouglasFirm(A, α) = CobbDouglasFirm(promote(A, α)...)
+LeontiefFirm(A, α) = LeontiefFirm(promote(A, α)...)
 
-CESFirm(calibration::Calibration; kwargs...) = CESFirm(; calibration, kwargs...)
-
-function CobbDouglasFirm(; calibration = Calibration(),
-                         A = calibration.A, α = calibration.α)
-    return CobbDouglasFirm(promote(A, α)...)
-end
-
-CobbDouglasFirm(calibration::Calibration; kwargs...) =
-    CobbDouglasFirm(; calibration, kwargs...)
-
-function LeontiefFirm(; calibration = Calibration(),
-                      A = calibration.A, α = calibration.α)
-    return LeontiefFirm(promote(A, α)...)
-end
-
-LeontiefFirm(calibration::Calibration; kwargs...) =
-    LeontiefFirm(; calibration, kwargs...)
+CESFirm(calibration::Calibration) = CESFirm(calibration.A, calibration.α, calibration.ρ)
+CobbDouglasFirm(calibration::Calibration) = CobbDouglasFirm(calibration.A, calibration.α)
+LeontiefFirm(calibration::Calibration) = LeontiefFirm(calibration.A, calibration.α)
 
 function F(n, x, firm::CESFirm)
     firm.A * (firm.α * x^firm.ρ + (1 - firm.α) * n^firm.ρ)^inv(firm.ρ)

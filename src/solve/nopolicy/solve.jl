@@ -9,9 +9,6 @@ end
 "Trace the investing no-policy stable path backwards to xᶜ₀; return (trace, initial time, steady state)."
 function solvenopolicy(model::AbstractModel, xᶜ₀; horizon=10_000.0, displacement=1e-6, tolerance=1e-9)
     reference = committedstationary(model, zero(model.household.r))
-    if !(0 < xᶜ₀ < reference.xᶜ)
-        throw(DomainError(xᶜ₀, "The investing no-policy benchmark requires initial clean capacity below its stationary level."))
-    end
     r, ξ, c = model.household.r, model.clean.ξ, model.clean.c
     ∂w, ∂p, ∂π = committedderivatives(model, reference, zero(r), zero(r))
     # Positive-investment Jacobian in (xᶜ,q,vᵈ,vᶜ), including price and collateral effects.

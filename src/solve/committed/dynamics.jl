@@ -40,11 +40,18 @@ function committedterminal(u::SA.StaticVector{8}, p::CommittedParameters)
     tailq = clamp(q, eps(one(float(q))), model.clean.c)
     a, ∂f, ∂g, ∂τ = committedtail(model, xᶜ, vᵈ, tailq)
     wedge = ∂g - SA.SVector(λxᶜ + q * λvᶜ, λvᵈ, λq + xᶜ * λvᶜ)
-    if model.energy isa CESEnergy
-        normal = SA.SMatrix{3, 3}(hcat(-∂f, -∂τ / model.dirty.ζ, SA.SVector(zero(q), zero(q), one(q))))
-        multipliers = normal \ wedge
-        return a, multipliers[2], multipliers[3]
-    end
+    issuancemultiplier, investmentmultiplier = terminalmultipliers(model.energy, model, a, wedge, ∂f, ∂τ)
+    a, issuancemultiplier, investmentmultiplier
+end
+
+function terminalmultipliers(energy::CESEnergy, model, a, wedge, ∂f, ∂τ)
+    q = a.q
+    normal = SA.SMatrix{3, 3}(hcat(-∂f, -∂τ / model.dirty.ζ, SA.SVector(zero(q), zero(q), one(q))))
+    multipliers = normal \ wedge
+    multipliers[2], multipliers[3]
+end
+
+function terminalmultipliers(energy::AdditiveEnergy, model, a, wedge, ∂f, ∂τ)
     if iszero(∂τ[1])
         throw(DomainError(∂τ[1], "The stationary endpoint price chart is singular."))
     end
@@ -53,7 +60,7 @@ function committedterminal(u::SA.StaticVector{8}, p::CommittedParameters)
     issuancemultiplier = -model.dirty.ζ * (wedge[1] / ∂τ[1] + a.e * valuationmultiplier / model.household.r)
     investmentmultiplier = wedge[3] - a.xᵈ * valuationmultiplier - wedge[1] * ∂τ[3] / ∂τ[1]
 
-    a, issuancemultiplier, investmentmultiplier
+    issuancemultiplier, investmentmultiplier
 end
 
 "Terminal valuation and KKT conditions for a stationary tail with partial compliance."

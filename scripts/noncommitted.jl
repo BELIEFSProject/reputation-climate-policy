@@ -43,11 +43,13 @@ aᶜ = first(committedtail(model, terminalstate[1], terminalstate[3], terminalst
 
 ## Solve
 # Numerical parameters: grid, valuation relaxation, policy iterations and incentive tolerance.
-grid = NonCommittedGrid(; beliefs=31, capacities=61, lower=0.05, upper=3.0)
-departurecandidate = solvefulldeparture(model, aᶜ; grid, tolerance=1e-8, maxiters=1000, relaxation=0.25)
+φ = range(0., 1., 31)
+xᶜ = range(0.05, 3., 61)
+grid = NonCommittedGrid(φ, xᶜ)
+departurecandidate = solvefulldeparture(model, aᶜ, grid; tolerance=1e-8, maxiters=1000, relaxation=0.25)
 incentivetolerance = 1e-7
-starts = (:departure, :pooling, (aᶜ + model.dirty.η * model.dirty.kᵈ) / 2)
-solutions = map(start -> solvenoncommitted(model, aᶜ; grid, initial=start, tolerance=incentivetolerance, valuationtolerance=1e-8, maxiters=100, guess=departurecandidate), starts)
+starts = (:departure, :pooling, 0.5)
+solutions = map(start -> solvenoncommitted(model, aᶜ, grid, start, departurecandidate; tolerance=incentivetolerance, maxiters=100), starts)
 policysolution = first(solutions)
 candidate = policysolution.evaluation
 

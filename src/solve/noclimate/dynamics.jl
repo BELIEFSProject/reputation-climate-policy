@@ -10,16 +10,8 @@ function noclimateresidual(z, (xᶜ, model))
 end
 
 "Clear energy markets at clean capacity xᶜ, assuming slack credit and no policy."
-function noclimateprice(xᶜ, model::AbstractModel{<:AbstractHousehold, <:CESFirm})
-    model.energy isa AdditiveEnergy || throw(ArgumentError("The two-state slack-credit illustration assumes additive energy; use solvenopolicy for CES energy with collateral finance."))
-    if xᶜ < 0
-        throw(DomainError(xᶜ, "Clean capacity must be non-negative."))
-    end
-
+function noclimateprice(xᶜ, model::AbstractModel{<:AbstractHousehold, <:CESFirm, AdditiveEnergy})
     @unpack household, firm, bank, dirty = model
-    if !(firm.ρ < 1) || iszero(firm.ρ)
-        throw(DomainError(firm.ρ, "The no-climate reduction requires CES production with ρ < 1 and ρ ≠ 0."))
-    end
     residual = Base.Fix2(noclimateresidual, (xᶜ, model))
     n = unconstrainedlabour(1, household, firm, household.r, bank.δᴸ)
     p = energyprice(1, n, household, firm)

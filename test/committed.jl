@@ -1,4 +1,5 @@
 using Test
+import ArgParse
 import Dates
 import JLD2
 import Roots
@@ -26,6 +27,24 @@ include("../src/solve/model.jl")
 include("../src/solve/committed/solve.jl")
 include("../src/solve/nopolicy/solve.jl")
 include("../src/utils/saving.jl")
+include("../src/utils/arguments.jl")
+
+@testset "Explicit primitives and CLI calibration" begin
+    calibration = Calibration()
+    household, firm, government, signal, climate = initmodels(Dict(:α => 0.4, :τ̄ => 50.0), calibration)
+    @test firm.α == 0.4
+    @test household.r == calibration.r
+    @test government.τ̄ ≈ 50 * calibration.taxfactor
+    @test signal.σ == calibration.σ
+    @test climate.γ == calibration.γ
+    household, firm, government, signal, climate = initmodels(Dict(:A => 2.0), Calibration{Float32}())
+    @test household.r isa Float32
+    @test firm.A == 2
+    @test firm.ρ ≈ Float32(-0.5)
+    @test government.κτ isa Float32
+    @test signal.σ isa Float32
+    @test climate.γ isa Float32
+end
 
 function committedhamiltonian(u, λ, parameters)
     model = parameters.model
@@ -34,8 +53,8 @@ function committedhamiltonian(u, λ, parameters)
 end
 
 @testset "Household specialisation and CES market clearing" begin
-    @test Household(; ϕ=1) isa LinearHousehold
-    @test Household(; ϕ=1 + 1e-9) isa Household
+    @test Household(0.7, 1, 0.04) isa LinearHousehold
+    @test Household(0.7, 1 + 1e-9, 0.04) isa Household
     for ϕ in (0.5, 1.0, 2.0)
         model = GeneralEquilibriumModel(Calibration(; ϕ, ρᵉ=1.0, κτ=0.0))
         household, firm, bank = model.household, model.firm, model.bank
@@ -56,8 +75,8 @@ end
         end
     end
     for T in (Float32, BigFloat)
-        household = Household(; ν=T(0.7), ϕ=one(T), r=T(0.04))
-        firm = CESFirm(; A=one(T), α=T(0.3), ρ=T(-0.5))
+        household = Household(T(0.7), one(T), T(0.04))
+        firm = CESFirm(one(T), T(0.3), T(-0.5))
         z, employment = T(0.8), T(1.2)
         p = energyprice(z, employment, household, firm)
         ratio = inputratio(p, z * employment, household, firm)
@@ -253,7 +272,7 @@ end
 end
 
 @testset "Firm KKT conditions and permit clearing" begin
-    dirty = DirtyEnergy()
+    dirty = DirtyEnergy(Calibration())
     for p in (0.10, 0.30, 1.0), τ in (0.02, 0.10, 0.80)
         xd = dirtyoutput(p, τ, dirty)
         h = dirtyabatement(τ, xd, dirty)

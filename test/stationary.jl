@@ -19,13 +19,12 @@ import FiniteDiff
             @test permitprice(issuance, a.allocation.p, model.dirty) ≈ a.τⁿᶜ atol=1e-12
         end
     end
-    @test_throws DomainError noncommittedtaxallocation(model, 0.5, 0.4, 0.6, 3.0, 4.5, 0.1, 1.1)
 end
 
 @testset "Simultaneous stationary equations and continuous boundary" begin
     model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))
-    grid = NonCommittedGrid(; beliefs=5, capacities=9)
-    pooling = solvestationarynoncommitted(model, 0.1; grid, verbose=false)
+    grid = NonCommittedGrid(range(0., 1., 5), range(0.05, 3., 9))
+    pooling = solvestationarynoncommitted(model, 0.1, grid, 0.95; verbose=false)
     @test pooling.converged
     @test maximum(pooling.residuals) <= 1e-7
     @test maximum(pooling.evaluation.gain) <= 1e-7
@@ -56,17 +55,14 @@ end
     @test maximum(abs, jacobian[.!pattern]) < 1e-9
     stationaryjacobian!(coloured, state, parameters)
     @test Matrix(coloured) ≈ jacobian rtol=1e-4 atol=1e-6
-    trial = solvestationarynoncommitted(model, 0.1; grid, singular, initial=0.95, guess=pooling.evaluation, verbose=false)
+    trial = solvestationarynoncommitted(model, 0.1, grid, 0.95, pooling.evaluation; singular, verbose=false)
     @test trial.converged
     @test maximum(trial.residuals) <= 1e-7
     @test maximum(trial.evaluation.gain) <= 1e-7
     @test minimum(trial.ratio) > 0.99
     @test all(==(:pooling), trial.regions[2:end-1, :])
-    failed = solvestationarynoncommitted(model, 0.1; grid, singular, initial=0.8, guess=pooling.evaluation, maxiters=1, verbose=false, check=false)
+    failed = solvestationarynoncommitted(model, 0.1, grid, 0.8, pooling.evaluation; singular, maxiters=1, verbose=false, check=false)
     @test !failed.converged
     @test maximum(failed.residuals) > 1e-7
-    @test_throws ErrorException solvestationarynoncommitted(model, 0.1; grid, singular, initial=0.8, guess=pooling.evaluation, maxiters=1, verbose=false)
-    badmask = copy(singular)
-    badmask[1, 1] = true
-    @test_throws ArgumentError solvestationarynoncommitted(model, 0.1; grid, singular=badmask, verbose=false)
+    @test_throws ErrorException solvestationarynoncommitted(model, 0.1, grid, 0.8, pooling.evaluation; singular, maxiters=1, verbose=false)
 end

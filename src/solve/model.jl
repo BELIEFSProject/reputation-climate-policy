@@ -31,7 +31,9 @@ pricelabour(z, p, model::AbstractModel{<:AbstractHousehold, <:CESFirm}) = ((1 - 
 
 pricelabour(z, p, model::AbstractModel{<:LinearHousehold, <:CESFirm}) = (1 - model.firm.α) * p * z^(1 - model.firm.ρ) / (model.firm.α * model.household.ν)
 
-function GeneralEquilibriumModel(calibration::Calibration; energy=EnergyAggregate(calibration))
+GeneralEquilibriumModel(calibration::Calibration) = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration))
+
+function GeneralEquilibriumModel(calibration::Calibration, energy::AbstractEnergyAggregate)
     household = Household(calibration)
     firm = CESFirm(calibration)
     dirty = DirtyEnergy(calibration)
@@ -42,6 +44,3 @@ function GeneralEquilibriumModel(calibration::Calibration; energy=EnergyAggregat
     government = Government(calibration)
     GeneralEquilibriumModel(household, firm, energy, dirty, clean, climate, bank, signal, government)
 end
-
-# Explicit legacy constructor used by the additive, slack-credit two-state illustration.
-GeneralEquilibriumModel(household, firm, dirty, clean, climate, bank, signal, government) = GeneralEquilibriumModel(household, firm, AdditiveEnergy(), dirty, clean, climate, bank, signal, government)

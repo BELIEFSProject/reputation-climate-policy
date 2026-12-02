@@ -3,11 +3,8 @@ struct Signal{T <: Real}
     σ::T
 end
 
-function Signal(; calibration = Calibration(), ϵ = calibration.ϵ, σ = calibration.σ)
-    return Signal(promote(ϵ, σ)...)
-end
-
-Signal(calibration::Calibration; kwargs...) = Signal(; calibration, kwargs...)
+Signal(ϵ, σ) = Signal(promote(ϵ, σ)...)
+Signal(calibration::Calibration) = Signal(calibration.ϵ, calibration.σ)
 
 
 μ(τ, signal::Signal) = signal.ϵ * τ

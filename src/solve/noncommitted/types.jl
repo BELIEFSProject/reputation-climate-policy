@@ -1,15 +1,9 @@
-struct NonCommittedGrid{T}
-    φ::Vector{T}
-    xᶜ::Vector{T}
+struct NonCommittedGrid{T, TP <: AbstractVector{T}, TX <: AbstractVector{T}}
+    φ::TP
+    xᶜ::TX
 end
 
-function NonCommittedGrid(; beliefs=31, capacities=61, lower=0.05, upper=3.0)
-    if !(beliefs >= 3 && capacities >= 3 && 0 <= lower < upper)
-        throw(ArgumentError("Require at least three nodes in each direction and 0≤lower<upper."))
-    end
-    lower, upper = promote(float(lower), float(upper))
-    NonCommittedGrid(collect(range(zero(lower), one(lower); length=beliefs)), collect(range(lower, upper; length=capacities)))
-end
+Base.size(grid::NonCommittedGrid) = (length(grid.φ), length(grid.xᶜ))
 
 struct NonCommittedAllocation{T, A}
     allocation::A
