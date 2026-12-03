@@ -1,4 +1,5 @@
 using Test
+import SHA
 import Dates
 import JLD2
 import Roots

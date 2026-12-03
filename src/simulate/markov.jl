@@ -20,10 +20,13 @@ struct MarkovParameters{M, G, A, P, T}
     government::T
 end
 
+markovpoint(state, ::LogitGrid, t) = (state.m, state.xᶜ, t)
+markovpoint(state, ::NonCommittedGrid, t) = (logistic(state.m), state.xᶜ, t)
+
 "Firms use the public posterior and expected levy under either true government type."
 function markovallocation(state, parameters, t)
     @unpack model, aᶜ, q, vᵈ, vᶜ, ratio = parameters
-    point = (state.m, state.xᶜ, t)
+    point = markovpoint(state, parameters.grid, t)
     noncommittedtaxallocation(model, logistic(state.m), state.xᶜ, vᵈ(point), vᶜ(point), q(point), aᶜ(t), ratio(point))
 end
 
@@ -53,5 +56,7 @@ end
 "Stop at the finite policy domain; its logit endpoints are not absorbing economic beliefs."
 function markovboundary(state, t, integrator)
     grid = integrator.p.grid
-    min(state.m - first(grid.m), last(grid.m) - state.m, state.xᶜ - first(grid.xᶜ), last(grid.xᶜ) - state.xᶜ)
+    coordinate = first(markovpoint(state, grid, t))
+    nodes = beliefnodes(grid)
+    min(coordinate - first(nodes), last(nodes) - coordinate, state.xᶜ - first(grid.xᶜ), last(grid.xᶜ) - state.xᶜ)
 end

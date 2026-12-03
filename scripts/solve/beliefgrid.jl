@@ -2,6 +2,8 @@
 import Dates
 import Printf
 import JLD2
+import ArgParse
+import SHA
 import Roots
 import StaticArrays as SA
 import SparseArrays
@@ -35,10 +37,16 @@ include("../../src/solve/noncommitted/policy.jl")
 include("../../src/solve/noncommitted/stationary.jl")
 include("../../src/solve/noncommitted/transition.jl")
 include("../../src/utils/saving.jl")
+include("../../src/utils/arguments.jl")
 
 ## Saved announcement
 # Reuse the sampled announcement and terminal private values; no Ramsey problem is solved here.
-source = only(ARGS)
+options = parseparameterarguments(ARGS)
+calibration = Calibration(options)
+model = GeneralEquilibriumModel(calibration)
+source = get(options, :source) do
+    noncommittedfilename(model)
+end
 sourceφ, xᶜ, t, announcements, sourcevalues = JLD2.jldopen(source, "r") do file
     file["solution/φ"], file["solution/xᶜ"], file["solution/time"], file["solution/announcement"], file["solution/values"]
 end
@@ -48,7 +56,7 @@ previous = Array{eltype(sourcevalues)}(undef, prod(size(grid)), 5, length(t))
 for k in eachindex(t)
     noncommittedguess!(view(previous, :, :, k), grid, sourceφ, view(sourcevalues, :, :, k))
 end
-model = GeneralEquilibriumModel(Calibration())
+model = loadmodel(source)
 a∞ = last(announcements)
 aᶜ = time -> begin
     j = clamp(searchsortedlast(t, time), 1, length(t) - 1)
@@ -86,7 +94,9 @@ Printf.@printf("Belief refinement: ratio difference %.3e; government-value diffe
 
 ## Time-dependent solution
 solution = solvenoncommitted(model, aᶜ, grid, t, terminal; tolerance)
-filename = savenoncommitted(noncommittedfilename(), solution)
+filename = savenoncommitted(noncommittedfilename(model), solution) do file
+    file["problem/source"] = abspath(source)
+end
 Printf.@printf("Time-dependent residual %.3e; hidden gain %.3e\n", maximum(solution.residuals), maximum(solution.gain))
 @info "Saved corrected non-committed equilibrium" filename
 

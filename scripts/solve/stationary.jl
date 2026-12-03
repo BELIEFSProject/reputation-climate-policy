@@ -1,6 +1,8 @@
 using Revise
 
 ## Setup
+import ArgParse
+import SHA
 import Roots
 import Printf
 import StaticArrays as SA
@@ -27,6 +29,7 @@ includet("../../src/agents/banking.jl")
 includet("../../src/agents/government.jl")
 includet("../../src/solve/equilibrium.jl")
 includet("../../src/solve/model.jl")
+includet("../../src/utils/arguments.jl")
 includet("../../src/solve/committed/equilibrium.jl")
 includet("../../src/solve/committed/ces.jl")
 includet("../../src/solve/noncommitted/types.jl")
@@ -36,7 +39,9 @@ includet("../../src/solve/noncommitted/solve.jl")
 includet("../../src/solve/noncommitted/policy.jl")
 includet("../../src/solve/noncommitted/stationary.jl")
 
-model = GeneralEquilibriumModel(Calibration())
+options = parseparameterarguments(ARGS)
+calibration = Calibration(options)
+model = GeneralEquilibriumModel(calibration)
 aᶜ = 0.10 # Illustrative constant issuance; no commitment problem is reoptimised here.
 
 ## Numerical inputs

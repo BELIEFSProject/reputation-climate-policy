@@ -2,6 +2,8 @@ using Revise
 
 ## Setup
 import Dates
+import ArgParse
+import SHA
 import Roots
 import Printf
 import StaticArrays as SA
@@ -37,14 +39,22 @@ includet("../../src/solve/committed/solve.jl")
 includet("../../src/solve/committed/diagnostics.jl")
 includet("../../src/solve/nopolicy/solve.jl")
 includet("../../src/utils/saving.jl")
+includet("../../src/utils/arguments.jl")
 
-calibration = Calibration()
+options = parseparameterarguments(ARGS)
+calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration)
 xᶜ₀ = 0.4
 
 ## Solve
 # Full-information commitment (φ=1), choosing permit issuance a.
-solution, scale = solvecommitted(model, xᶜ₀; horizon = 1_000., nodes = 101, tolerance = 1e-5, adaptive = false, maxiters = 200, verbose = true)
+horizon = get(options, :horizon, 1_000.)
+if haskey(options, :source)
+    guess, previousscale = loadcommittedguess(options[:source])
+    solution, scale = solvecommitted(model, xᶜ₀, guess, previousscale; horizon, nodes=101, tolerance=1e-5, adaptive=false, maxiters=200, verbose=true)
+else
+    solution, scale = solvecommitted(model, xᶜ₀; horizon, nodes=101, tolerance=1e-5, adaptive=false, maxiters=200, verbose=true)
+end
 
 ## Diagnostics
 # Solver time is s=t/horizon. Physical variables follow the order below.
@@ -64,57 +74,61 @@ if maximum(abs, valuationresiduals) > 1e-3
 end
 
 ## Save
-filename = savecommitted(committedfilename(), solution, scale, model, valuations, valuationresiduals)
+filename = savecommitted(committedfilename(model), solution, scale, model, valuations, valuationresiduals)
 @info "Saved committed solution" filename
 
 ## Figures
-if !SciMLBase.successful_retcode(solution)
-    error("Cannot plot a failed committed solve: $(solution.retcode).")
-end
-normalisedtimes = range(first(solution.t), last(solution.t); length=501)
-times = normalisedtimes .* solution.prob.p.horizon
-states = map(s -> SA.SVector{8}(solution(s)) .* scale, normalisedtimes)
-allocations = map(states) do u
-    first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=solution.prob.p.parameters.zguess))
-end
-terminalstate = last(states)
-reference = first(committedtail(model, terminalstate[1], terminalstate[3], terminalstate[2]))
-cleanprofits = map(a -> cleanprofit(a.pᶜ, a.xᶜ, a.investment, model.clean), allocations)
-unusedpermits = map(a -> a.a - a.e, allocations)
-referenceprofit = cleanprofit(reference.pᶜ, reference.xᶜ, reference.investment, model.clean)
+if isinteractive()
 
-# Align the zero-policy path at the same inherited capacity and evaluate the same welfare flow.
-benchmarktrace, benchmarkorigin, benchmarksteady = solvenopolicy(model, xᶜ₀)
-# Continue at stationarity if the plotting horizon extends beyond the small local seed.
-benchmarkstates = map(t -> benchmarkorigin + t <= 0 ? SA.SVector{4}(benchmarktrace(benchmarkorigin + t)) : benchmarksteady, times)
-benchmarkallocations = map(u -> committedtaxallocation(model, u[1], u[3], u[4], u[2], zero(u[2])), benchmarkstates)
-benchmarkprofits = map(a -> cleanprofit(a.pᶜ, a.xᶜ, a.investment, model.clean), benchmarkallocations)
-benchmarkunused = map(a -> a.a - a.e, benchmarkallocations)
+    if !SciMLBase.successful_retcode(solution)
+        error("Cannot plot a failed committed solve: $(solution.retcode).")
+    end
+    normalisedtimes = range(first(solution.t), last(solution.t); length=501)
+    times = normalisedtimes .* solution.prob.p.horizon
+    states = map(s -> SA.SVector{8}(solution(s)) .* scale, normalisedtimes)
+    allocations = map(states) do u
+        first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=solution.prob.p.parameters.zguess))
+    end
+    terminalstate = last(states)
+    reference = first(committedtail(model, terminalstate[1], terminalstate[3], terminalstate[2]))
+    cleanprofits = map(a -> cleanprofit(a.pᶜ, a.xᶜ, a.investment, model.clean), allocations)
+    unusedpermits = map(a -> a.a - a.e, allocations)
+    referenceprofit = cleanprofit(reference.pᶜ, reference.xᶜ, reference.investment, model.clean)
 
-# Quantities and numeraire values are normalised; flows are annual.
-allocationnames = (:q, :xᶜ, :x, :p, :z, :n, :ω, :y, :xᵈ, :investment, :e, :L, :profit, :πᶜ, :welfare, :a, :τ, :h, :vᵈ, :vᶜ, :L̄, :μ, :unused)
-labels = (L"q\;[\mathrm{value}/\mathrm{capacity}]", L"x_c\;[\mathrm{capacity}]", L"x\;[\mathrm{energy}/\mathrm{year}]", L"p\;[\mathrm{value}/\mathrm{energy}]", L"z\;[\mathrm{energy}/\mathrm{labour}]", L"n\;[\mathrm{labour}/\mathrm{year}]", L"\omega\;[\mathrm{value}/\mathrm{labour}]", L"y\;[\mathrm{value}/\mathrm{year}]", L"x_d\;[\mathrm{energy}/\mathrm{year}]", L"\dot{x}_c\;[\mathrm{capacity}/\mathrm{year}]", L"e\;[\mathrm{emissions}/\mathrm{year}]", L"L\;[\mathrm{value}]", L"\pi_d\;[\mathrm{value}/\mathrm{year}]", L"\pi_c\;[\mathrm{value}/\mathrm{year}]", L"w\;[\mathrm{value}/\mathrm{year}]", L"a\;[\mathrm{emissions}/\mathrm{year}]", L"\tau\;[\mathrm{value}/\mathrm{emissions}]", L"h\;[\mathrm{emissions}/\mathrm{year}]", L"v_d\;[\mathrm{value}]", L"v_c\;[\mathrm{value}]", L"\bar{L}\;[\mathrm{value}]", L"\mu\;[\mathrm{year}^{-1}]", L"a-e\;[\mathrm{emissions}/\mathrm{year}]")
-colour, benchmarkcolour, referencecolour = "#0072B2", "#D55E00", "#666666"
-allocationnames = (allocationnames..., :pᵈ, :pᶜ, :payoff)
-labels = (labels..., L"p_d\;[\mathrm{value}/\mathrm{energy}]", L"p_c\;[\mathrm{value}/\mathrm{energy}]", L"\widetilde w\;[\mathrm{value}/\mathrm{year}]")
+    # Align the zero-policy path at the same inherited capacity and evaluate the same welfare flow.
+    benchmarktrace, benchmarkorigin, benchmarksteady = solvenopolicy(model, xᶜ₀)
+    # Continue at stationarity if the plotting horizon extends beyond the small local seed.
+    benchmarkstates = map(t -> benchmarkorigin + t <= 0 ? SA.SVector{4}(benchmarktrace(benchmarkorigin + t)) : benchmarksteady, times)
+    benchmarkallocations = map(u -> committedtaxallocation(model, u[1], u[3], u[4], u[2], zero(u[2])), benchmarkstates)
+    benchmarkprofits = map(a -> cleanprofit(a.pᶜ, a.xᶜ, a.investment, model.clean), benchmarkallocations)
+    benchmarkunused = map(a -> a.a - a.e, benchmarkallocations)
 
-CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=15, linewidth=2)
-committedfigure = CairoMakie.Figure(size=(1440, 1900))
-CairoMakie.Label(committedfigure[0, 1:4], "Full-information committed government"; fontsize=21)
-for (j, name) in enumerate(allocationnames)
-    row, column = fld(j - 1, 4) + 1, mod(j - 1, 4) + 1
-    series = name === :πᶜ ? cleanprofits : name === :unused ? unusedpermits : map(a -> getfield(a, name), allocations)
-    referencevalue = name === :πᶜ ? referenceprofit : name === :unused ? reference.a - reference.e : getfield(reference, name)
-    axis = CairoMakie.Axis(committedfigure[row, column]; xlabel="Calendar time (years)", ylabel=labels[j])
-    CairoMakie.lines!(axis, times, series; color=colour)
-    benchmarkseries = name === :πᶜ ? benchmarkprofits : name === :unused ? benchmarkunused : map(a -> getfield(a, name), benchmarkallocations)
-    CairoMakie.lines!(axis, times, benchmarkseries; color=benchmarkcolour, linestyle=:dashdot)
-    CairoMakie.hlines!(axis, [referencevalue]; color=referencecolour, linestyle=:dash)
-    CairoMakie.scatter!(axis, [last(times)], [referencevalue]; color=referencecolour, markersize=6)
+    # Quantities and numeraire values are normalised; flows are annual.
+    allocationnames = (:q, :xᶜ, :x, :p, :z, :n, :ω, :y, :xᵈ, :investment, :e, :L, :profit, :πᶜ, :welfare, :a, :τ, :h, :vᵈ, :vᶜ, :L̄, :μ, :unused)
+    labels = (L"q\;[\mathrm{value}/\mathrm{capacity}]", L"x_c\;[\mathrm{capacity}]", L"x\;[\mathrm{energy}/\mathrm{year}]", L"p\;[\mathrm{value}/\mathrm{energy}]", L"z\;[\mathrm{energy}/\mathrm{labour}]", L"n\;[\mathrm{labour}/\mathrm{year}]", L"\omega\;[\mathrm{value}/\mathrm{labour}]", L"y\;[\mathrm{value}/\mathrm{year}]", L"x_d\;[\mathrm{energy}/\mathrm{year}]", L"\dot{x}_c\;[\mathrm{capacity}/\mathrm{year}]", L"e\;[\mathrm{emissions}/\mathrm{year}]", L"L\;[\mathrm{value}]", L"\pi_d\;[\mathrm{value}/\mathrm{year}]", L"\pi_c\;[\mathrm{value}/\mathrm{year}]", L"w\;[\mathrm{value}/\mathrm{year}]", L"a\;[\mathrm{emissions}/\mathrm{year}]", L"\tau\;[\mathrm{value}/\mathrm{emissions}]", L"h\;[\mathrm{emissions}/\mathrm{year}]", L"v_d\;[\mathrm{value}]", L"v_c\;[\mathrm{value}]", L"\bar{L}\;[\mathrm{value}]", L"\mu\;[\mathrm{year}^{-1}]", L"a-e\;[\mathrm{emissions}/\mathrm{year}]")
+    colour, benchmarkcolour, referencecolour = "#0072B2", "#D55E00", "#666666"
+    allocationnames = (allocationnames..., :pᵈ, :pᶜ, :payoff)
+    labels = (labels..., L"p_d\;[\mathrm{value}/\mathrm{energy}]", L"p_c\;[\mathrm{value}/\mathrm{energy}]", L"\widetilde w\;[\mathrm{value}/\mathrm{year}]")
+
+    CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=15, linewidth=2)
+    committedfigure = CairoMakie.Figure(size=(1440, 1900))
+    CairoMakie.Label(committedfigure[0, 1:4], "Full-information committed government"; fontsize=21)
+    for (j, name) in enumerate(allocationnames)
+        row, column = fld(j - 1, 4) + 1, mod(j - 1, 4) + 1
+        series = name === :πᶜ ? cleanprofits : name === :unused ? unusedpermits : map(a -> getfield(a, name), allocations)
+        referencevalue = name === :πᶜ ? referenceprofit : name === :unused ? reference.a - reference.e : getfield(reference, name)
+        axis = CairoMakie.Axis(committedfigure[row, column]; xlabel="Calendar time (years)", ylabel=labels[j])
+        CairoMakie.lines!(axis, times, series; color=colour)
+        benchmarkseries = name === :πᶜ ? benchmarkprofits : name === :unused ? benchmarkunused : map(a -> getfield(a, name), benchmarkallocations)
+        CairoMakie.lines!(axis, times, benchmarkseries; color=benchmarkcolour, linestyle=:dashdot)
+        CairoMakie.hlines!(axis, [referencevalue]; color=referencecolour, linestyle=:dash)
+        CairoMakie.scatter!(axis, [last(times)], [referencevalue]; color=referencecolour, markersize=6)
+    end
+    phaseaxis = CairoMakie.Axis(committedfigure[7, 3:4]; xlabel=labels[2], ylabel=labels[1], title="Phase portrait")
+    CairoMakie.lines!(phaseaxis, map(a -> a.xᶜ, allocations), map(a -> a.q, allocations); color=colour)
+    CairoMakie.lines!(phaseaxis, map(a -> a.xᶜ, benchmarkallocations), map(a -> a.q, benchmarkallocations); color=benchmarkcolour, linestyle=:dashdot)
+    CairoMakie.scatter!(phaseaxis, [reference.xᶜ], [reference.q]; color=referencecolour, markersize=10)
+    CairoMakie.Label(committedfigure[8, 1:4], "Blue: committed; orange dash-dot: no policy; grey: committed stationary tail. Quantities and values are normalised."; fontsize=13)
+    committedfigure
+
 end
-phaseaxis = CairoMakie.Axis(committedfigure[7, 3:4]; xlabel=labels[2], ylabel=labels[1], title="Phase portrait")
-CairoMakie.lines!(phaseaxis, map(a -> a.xᶜ, allocations), map(a -> a.q, allocations); color=colour)
-CairoMakie.lines!(phaseaxis, map(a -> a.xᶜ, benchmarkallocations), map(a -> a.q, benchmarkallocations); color=benchmarkcolour, linestyle=:dashdot)
-CairoMakie.scatter!(phaseaxis, [reference.xᶜ], [reference.q]; color=referencecolour, markersize=10)
-CairoMakie.Label(committedfigure[8, 1:4], "Blue: committed; orange dash-dot: no policy; grey: committed stationary tail. Quantities and values are normalised."; fontsize=13)
-committedfigure

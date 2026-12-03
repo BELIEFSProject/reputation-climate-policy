@@ -4,6 +4,8 @@ using Revise
 import Dates
 import Printf
 import JLD2
+import ArgParse
+import SHA
 import Roots
 import StaticArrays as SA
 import SparseArrays
@@ -37,15 +39,20 @@ includet("../../src/solve/noncommitted/policy.jl")
 includet("../../src/solve/noncommitted/stationary.jl")
 includet("../../src/solve/noncommitted/transition.jl")
 includet("../../src/utils/saving.jl")
+includet("../../src/utils/arguments.jl")
 
 ## Saved announcement
 # Select the saved announcement to reuse; run from the project root.
-source = joinpath("data", "noncommitted", "noncommitted-20261202-143634-143.jld2")
+options = parseparameterarguments(ARGS)
+calibration = Calibration(options)
+model = GeneralEquilibriumModel(calibration)
+source = get(options, :source) do
+    noncommittedfilename(model)
+end
 φ, xᶜ, t, announcements, previous = JLD2.jldopen(source, "r") do file
     file["solution/φ"], file["solution/xᶜ"], file["solution/time"], file["solution/announcement"], file["solution/values"][:, :, end]
 end
-calibration = Calibration()
-model = GeneralEquilibriumModel(calibration)
+model = loadmodel(source)
 a∞ = last(announcements)
 aᶜ = @closure time -> begin
     j = clamp(searchsortedlast(t, time), 1, length(t) - 1)
@@ -82,7 +89,8 @@ end
 terminal = last(terminals)
 grid = terminal.parameters.grid
 solution = solvenoncommitted(model, aᶜ, grid, t, terminal; tolerance)
-filename = savenoncommitted(noncommittedfilename(), solution) do file
+filename = savenoncommitted(noncommittedfilename(model), solution) do file
+    file["problem/source"] = abspath(source)
     file["diagnostics/logitdomains"] = collect(domains)
     file["diagnostics/logitstep"] = step
     for (k, candidate) in enumerate(terminals)
@@ -109,7 +117,7 @@ for (column, k) in enumerate((1, length(t) ÷ 4 + 1, length(t)))
 end
 axis = CairoMakie.Axis(figure[3, 1:6]; xlabel=L"m", ylabel=L"\tau^{nc}/\tau^c", title="Stationary domain refinement at the upper capacity boundary")
 for (k, candidate) in enumerate(terminals)
-    CairoMakie.lines!(axis, candidate.parameters.grid.m, candidate.ratio[:, end]; label="Half-width $(domains[k])", color=("#0072B2", "#D55E00", "#009E73")[k])
+    CairoMakie.lines!(axis, candidate.parameters.grid.m, candidate.ratio[:, end]; label="Half-width $(domains[k])", color=CairoMakie.wong_colors()[mod1(k, 7)])
 end
 CairoMakie.axislegend(axis; position=:rt)
 figurefile = joinpath("figures", "noncommitted", splitext(basename(filename))[1] * "-logit.png")

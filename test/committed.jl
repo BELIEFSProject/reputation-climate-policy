@@ -1,5 +1,6 @@
 using Test
 import ArgParse
+import SHA
 import Dates
 import JLD2
 import Roots
@@ -33,20 +34,20 @@ include("../src/utils/saving.jl")
 include("../src/utils/arguments.jl")
 
 @testset "Explicit primitives and CLI calibration" begin
-    calibration = Calibration()
-    household, firm, government, signal, climate = initmodels(Dict(:α => 0.4, :τ̄ => 50.0), calibration)
-    @test firm.α == 0.4
-    @test household.r == calibration.r
-    @test government.τ̄ ≈ 50 * calibration.taxfactor
-    @test signal.σ == calibration.σ
-    @test climate.γ == calibration.γ
-    household, firm, government, signal, climate = initmodels(Dict(:A => 2.0), Calibration{Float32}())
-    @test household.r isa Float32
-    @test firm.A == 2
-    @test firm.ρ ≈ Float32(-0.5)
-    @test government.κτ isa Float32
-    @test signal.σ isa Float32
-    @test climate.γ isa Float32
+    calibration = Calibration(parseparameterarguments(["--alpha", "0.4", "--preferred-tax", "50"]))
+    model = GeneralEquilibriumModel(calibration)
+    @test model.firm.α == 0.4
+    @test model.household.r == calibration.r
+    @test model.government.τ̄ ≈ 50 * calibration.taxfactor
+    @test model.signal.σ == calibration.σ
+    @test model.climate.γ == calibration.γ
+    model = GeneralEquilibriumModel(Calibration{Float32}(; A=2f0))
+    @test model.household.r isa Float32
+    @test model.firm.A == 2
+    @test model.firm.ρ ≈ Float32(-0.5)
+    @test model.government.κτ isa Float32
+    @test model.signal.σ isa Float32
+    @test model.climate.γ isa Float32
 end
 
 function committedhamiltonian(u, λ, parameters)

@@ -2,18 +2,20 @@ using Revise
 
 ## Setup
 import Dates
+import ArgParse
+import SHA
 import Roots
 import Printf
 import StaticArrays as SA
 import SparseArrays
 import LinearAlgebra as LA
 import JLD2
+import FastInterpolations as FI
 import CairoMakie
 import LaTeXStrings: @L_str
 
 import ADTypes
 import SciMLBase
-import BoundaryValueDiffEq as BVD
 import NonlinearSolve
 import FiniteDiff
 
@@ -32,8 +34,6 @@ includet("../../src/solve/equilibrium.jl")
 includet("../../src/solve/model.jl")
 includet("../../src/solve/committed/equilibrium.jl")
 includet("../../src/solve/committed/ces.jl")
-includet("../../src/solve/committed/dynamics.jl")
-includet("../../src/solve/committed/solve.jl")
 includet("../../src/solve/noncommitted/types.jl")
 includet("../../src/solve/noncommitted/equilibrium.jl")
 includet("../../src/solve/noncommitted/operator.jl")
@@ -42,25 +42,30 @@ includet("../../src/solve/noncommitted/policy.jl")
 includet("../../src/solve/noncommitted/stationary.jl")
 includet("../../src/solve/noncommitted/transition.jl")
 includet("../../src/utils/saving.jl")
+includet("../../src/utils/arguments.jl")
 
-calibration = Calibration()
+options = parseparameterarguments(ARGS)
+calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration)
-xᶜ₀ = 0.4
 
 ## Committed announcement
 # The full-information Ramsey path supplies a given announcement; it is not reoptimised under type uncertainty.
-horizon = 400.
-committedsolution, scale = solvecommitted(model, xᶜ₀; horizon, nodes=101, tolerance=1e-5, adaptive=false, maxiters=200, verbose=true)
-terminalstate = SA.SVector{8}(committedsolution(1)) .* scale
-a∞ = first(committedtail(model, terminalstate[1], terminalstate[3], terminalstate[2])).a
-aᶜ = t -> begin
-    u = SA.SVector{8}(committedsolution(t / horizon)) .* scale
-    first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=committedsolution.prob.p.parameters.zguess)).a
+source = get(options, :source) do
+    committedfilename(model)
 end
+model = loadmodel(source)
+dates, announcements, terminalstate = JLD2.jldopen(source, "r") do file
+    file["solution/time"], file["solution/allocation/a"], file["solution/states"][:, end]
+end
+horizon = last(dates)
+a∞ = first(committedtail(model, terminalstate[1], terminalstate[3], terminalstate[2])).a
+announcements[end] = a∞
+aᶜ = FI.linear_interp(dates, announcements)
+@info "Loaded committed announcement" source horizon parameterhash=modelhash(model)
 
 ## Numerical inputs
-m = range(-8., 8., 33)
-xᶜ = range(0.05, 3., 25)
+m = range(-8., 8., 51)
+xᶜ = range(0.05, 3., 50)
 grid = LogitGrid(m, xᶜ)
 t = range(0., horizon, 101)
 tolerance = 1e-7
@@ -84,23 +89,27 @@ Printf.@printf("Market residual=%.3e credit violation=%.3e\n", marketgap, credit
 Printf.@printf("Installation option-value bound violation=%.3e\n", optiongap)
 
 ## Save
-filename = savenoncommitted(noncommittedfilename(), solution)
+filename = savenoncommitted(noncommittedfilename(model), solution) do file
+    file["problem/source"] = abspath(source)
+end
 @info "Saved time-dependent non-committed equilibrium" filename
 
 ## Figures
-dates = (1, length(t) ÷ 4 + 1, length(t))
-fields = (5, 1, 4)
-titles = ("Non-committed levy / committed levy", "Clean marginal value", "Government payoff")
-units = (L"\tau^{nc}/\tau^c", L"q\;[\mathrm{value}/\mathrm{capacity}]", L"u^{nc}\;[\mathrm{value}]")
-CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=16)
-noncommittedfigure = CairoMakie.Figure(size=(1200, 1200))
-CairoMakie.Label(noncommittedfigure[0, 1:6], "Time-dependent non-committed equilibrium"; fontsize=21)
-for (row, k) in enumerate(dates), (column, field) in enumerate(fields)
-    values = reshape(view(solution.values, :, field, k), size(grid))
-    limits = field == 5 ? (0., 1.) : extrema(view(solution.values, :, field, :))
-    axis = CairoMakie.Axis(noncommittedfigure[row, 2column - 1]; xlabel=L"m=\log(\phi/(1-\phi))", ylabel=L"x_c\;[\mathrm{capacity}]", title="$(titles[column]); t=$(round(t[k]; digits=1)) years")
-    panel = CairoMakie.heatmap!(axis, m, xᶜ, values; colorrange=limits, colormap=:viridis)
-    CairoMakie.Colorbar(noncommittedfigure[row, 2column], panel; label=units[column])
+if isinteractive()
+    dates = (1, length(t) ÷ 4 + 1, length(t))
+    fields = (5, 1, 4)
+    titles = ("Non-committed levy / committed levy", "Clean marginal value", "Government payoff")
+    units = (L"\tau^{nc}/\tau^c", L"q\;[\mathrm{value}/\mathrm{capacity}]", L"u^{nc}\;[\mathrm{value}]")
+    CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=16)
+    noncommittedfigure = CairoMakie.Figure(size=(1200, 1200))
+    CairoMakie.Label(noncommittedfigure[0, 1:6], "Time-dependent non-committed equilibrium"; fontsize=21)
+    for (row, k) in enumerate(dates), (column, field) in enumerate(fields)
+        values = reshape(view(solution.values, :, field, k), size(grid))
+        limits = field == 5 ? (0., 1.) : extrema(view(solution.values, :, field, :))
+        axis = CairoMakie.Axis(noncommittedfigure[row, 2column - 1]; xlabel=L"m=\log(\phi/(1-\phi))", ylabel=L"x_c\;[\mathrm{capacity}]", title="$(titles[column]); t=$(round(t[k]; digits=1)) years")
+        panel = CairoMakie.heatmap!(axis, m, xᶜ, values; colorrange=limits, colormap=:viridis)
+        CairoMakie.Colorbar(noncommittedfigure[row, 2column], panel; label=units[column])
+    end
+    CairoMakie.Label(noncommittedfigure[4, 1:6], "Given Ramsey announcement, followed by its constant-issuance tail. Quantities and values are normalised."; fontsize=14)
+    noncommittedfigure
 end
-CairoMakie.Label(noncommittedfigure[4, 1:6], "Given Ramsey announcement, followed by its constant-issuance tail. Quantities and values are normalised."; fontsize=14)
-noncommittedfigure

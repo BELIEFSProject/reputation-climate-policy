@@ -4,6 +4,8 @@ using Revise
 import Dates
 import JLD2
 import Statistics
+import ArgParse
+import SHA
 import Roots
 import StaticArrays as SA
 import FastInterpolations as FI
@@ -31,34 +33,39 @@ includet("../../src/solve/noncommitted/types.jl")
 includet("../../src/solve/noncommitted/equilibrium.jl")
 includet("../../src/simulate/markov.jl")
 includet("../../src/utils/saving.jl")
+includet("../../src/utils/arguments.jl")
 
 ## Policies
-# Run from the project root. Match the calibration to the selected saved equilibrium.
-source = joinpath("data", "noncommitted", "noncommitted-20261202-143634-143.jld2")
-m, xᶜ, t, announcements, values = JLD2.jldopen(source, "r") do file
-    file["solution/coordinate"], file["solution/xᶜ"], file["solution/time"], file["solution/announcement"], file["solution/values"]
-end
-calibration = Calibration()
+# Run from the project root; overrides select the matching saved equilibrium.
+options = parseparameterarguments(ARGS)
+calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration)
-grid = LogitGrid(m, xᶜ)
-dimensions = (length(m), length(xᶜ), length(t))
+source = get(options, :source) do
+    noncommittedfilename(model)
+end
+nodes, xᶜ, t, announcements, values, coordinate = JLD2.jldopen(source, "r") do file
+    file["solution/coordinate"], file["solution/xᶜ"], file["solution/time"], file["solution/announcement"], file["solution/values"], file["problem/beliefcoordinate"]
+end
+model = loadmodel(source)
+grid = coordinate == "m" ? LogitGrid(nodes, xᶜ) : NonCommittedGrid(nodes, xᶜ)
+dimensions = (length(nodes), length(xᶜ), length(t))
 aᶜ = FI.linear_interp(t, announcements)
 # Clamping permits trial steps across the grid edge; the callback stops the realised path there.
-q = FI.linear_interp((m, xᶜ, t), reshape(view(values, :, 1, :), dimensions); extrap=FI.ClampExtrap())
-vᵈ = FI.linear_interp((m, xᶜ, t), reshape(view(values, :, 2, :), dimensions); extrap=FI.ClampExtrap())
-vᶜ = FI.linear_interp((m, xᶜ, t), reshape(view(values, :, 3, :), dimensions); extrap=FI.ClampExtrap())
-ratio = FI.linear_interp((m, xᶜ, t), reshape(view(values, :, 5, :), dimensions); extrap=FI.ClampExtrap())
+q = FI.linear_interp((nodes, xᶜ, t), reshape(view(values, :, 1, :), dimensions); extrap=FI.ClampExtrap())
+vᵈ = FI.linear_interp((nodes, xᶜ, t), reshape(view(values, :, 2, :), dimensions); extrap=FI.ClampExtrap())
+vᶜ = FI.linear_interp((nodes, xᶜ, t), reshape(view(values, :, 3, :), dimensions); extrap=FI.ClampExtrap())
+ratio = FI.linear_interp((nodes, xᶜ, t), reshape(view(values, :, 5, :), dimensions); extrap=FI.ClampExtrap())
 noncommitted = MarkovParameters(model, grid, aᶜ, q, vᵈ, vᶜ, ratio, Val(:noncommitted))
 committed = MarkovParameters(model, grid, aᶜ, q, vᵈ, vᶜ, ratio, Val(:committed))
 
 ## Simulate
-φ₀, x₀ = 0.5, 0.4
+φ₀, x₀ = 0.9, 0.4
 initialstate = MarkovState(log(φ₀ / (1 - φ₀)), x₀, 0., 0., 0.)
-horizon = 150.
+horizon = get(options, :horizon, 150.)
 times = 0.:1.:horizon
-trajectories = 1_000
-seed = UInt64(20261202)
-dt = 0.1
+trajectories = get(options, :trajectories, 1_000)
+seed = get(options, :seed, UInt64(20261202))
+dt = get(options, :dt, 0.1)
 callback = DE.ContinuousCallback(markovboundary, DE.terminate!; save_positions=(false, true))
 ncproblem = DE.SDEProblem(markovdrift, markovdiffusion, initialstate, (0., horizon), noncommitted)
 cproblem = DE.SDEProblem(markovdrift, markovdiffusion, initialstate, (0., horizon), committed)
@@ -75,7 +82,7 @@ for (name, paths) in zip(names, ensembles)
     exits = count(path -> path.retcode == SciMLBase.ReturnCode.Terminated, paths.u)
     @info "Government simulation" government=name trajectories exits horizon
 end
-filename = savesimulations(simulationfilename("government"), source, ensembles, names, seed, dt)
+filename = savesimulations(simulationfilename("government", model), source, ensembles, names, seed, dt)
 @info "Saved simulations" filename
 
 ## Figures

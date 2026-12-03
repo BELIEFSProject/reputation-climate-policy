@@ -1,85 +1,74 @@
 function parameterargumentsettings()
-    settings = ArgParse.ArgParseSettings(description = "Model parameter overrides.")
-
+    settings = ArgParse.ArgParseSettings(description="Calibration overrides; omitted parameters use Calibration defaults.")
+    aliases = Dict(
+        :taxfactor => ["--taxfactor"],
+        :ν => ["--nu", "--ν"],
+        :ϕ => ["--inverse-frisch", "--varphi-L", "--φᴸ"],
+        :A => ["--productivity", "--A"],
+        :α => ["--energy-share", "--alpha", "--α"],
+        :ρ => ["--substitution", "--rho", "--ρ"],
+        :αᵉ => ["--energy-weight", "--αᵉ"],
+        :ρᵉ => ["--energy-substitution", "--ρᵉ"],
+        :r => ["--discount", "--r"],
+        :ϵ => ["--epsilon", "--eps", "--ϵ", "--ε"],
+        :σ => ["--sigma", "--σ"],
+        :γ => ["--gamma", "--γ"],
+        :κτ => ["--implementation-cost", "--κτ"],
+        :τ̄ => ["--tax-target", "--τ̄"],
+        :κᵇ => ["--behavioural-curvature", "--kappa-b", "--κᵇ"],
+        :kᵈ => ["--dirty-capacity", "--kᵈ"],
+        :γᵈ => ["--dirty-cost", "--γᵈ"],
+        :η => ["--emissions-intensity", "--η"],
+        :ζ => ["--abatement-cost", "--zeta", "--ζ"],
+        :cˣ => ["--clean-cost", "--cˣ"],
+        :ξˣ => ["--adjustment-cost", "--ξˣ"],
+        :υ => ["--dirty-weight", "--υ"],
+        :δᴸ => ["--working-capital", "--δᴸ"],
+        :κₗ => ["--loan-requirement", "--κₗ"],
+        :κᵈᵇ => ["--dirty-requirement", "--κᵈᵇ"],
+        :κᶜᵇ => ["--clean-requirement", "--κᶜᵇ"],
+        :θ => ["--dirty-ownership", "--θ"],
+        :θᶜ => ["--clean-ownership", "--θᶜ"],
+        :k̄ => ["--bank-equity", "--k̄"])
+    for field in fieldnames(Calibration)
+        ArgParse.add_arg_table!(settings, aliases[field], Dict(:arg_type => Float64, :dest_name => string(field), :help => "Override $(field) in model units."))
+    end
     ArgParse.@add_arg_table! settings begin
-        "--nu", "--ν"
-            arg_type = Float64
-            dest_name = "ν"
-            default = nothing
-            help = "Scale of labour disutility."
-        "--inverse-frisch", "--varphi-L", "--φᴸ"
-            arg_type = Float64
-            dest_name = "ϕ"
-            default = nothing
-            help = "Inverse Frisch elasticity of labour supply."
-        "--productivity", "--A"
-            arg_type = Float64
-            dest_name = "A"
-            default = nothing
-            help = "Total factor productivity."
-        "--energy-share", "--alpha", "--α"
-            arg_type = Float64
-            dest_name = "α"
-            default = nothing
-            help = "CES energy share."
-        "--substitution", "--rho", "--ρ"
-            arg_type = Float64
-            dest_name = "ρ"
-            default = nothing
-            help = "CES substitution parameter."
-        "--discount", "--r"
-            arg_type = Float64
-            dest_name = "r"
-            default = nothing
-            help = "Discount rate."
-        "--epsilon", "--eps", "--ϵ", "--ε"
-            arg_type = Float64
-            dest_name = "ϵ"
-            default = nothing
-            help = "Signal drift sensitivity."
-        "--sigma", "--σ"
-            arg_type = Float64
-            dest_name = "σ"
-            default = nothing
-            help = "Signal volatility."
-        "--gamma", "--γ"
-            arg_type = Float64
-            dest_name = "γ"
-            default = nothing
-            help = "Damage coefficient."
         "--preferred-tax"
             arg_type = Float64
-            dest_name = "τ̄"
-            default = nothing
-            help = "Behaviourally preferred tax in USD/tCO2e."
-        "--behavioural-curvature", "--kappa-b"
+            dest_name = "preferredtax"
+            help = "Tax target in USD/tCO2e; --tax-target instead uses model units."
+        "--source"
+            arg_type = String
+            help = "Saved input and its calibration (initial guess only for committed solves); otherwise use the exact parameter-hash filename."
+        "--horizon"
             arg_type = Float64
-            dest_name = "κᵇ"
-            default = nothing
-            help = "Behavioural curvature in model tax and annual cost units."
+            help = "Calendar horizon for committed solves or simulations; non-committed solves retain the saved announcement horizon."
+        "--trajectories"
+            arg_type = Int
+            help = "Simulation paths per government type or initial reputation."
+        "--dt"
+            arg_type = Float64
+            help = "Simulation time step in years."
+        "--seed"
+            arg_type = UInt64
+            help = "Simulation random seed."
     end
-
-    return settings
+    settings
 end
 
 function parseparameterarguments(args)
-    ArgParse.parse_args(args, parameterargumentsettings(); as_symbols = true)
+    parsed = ArgParse.parse_args(args, parameterargumentsettings(); as_symbols=true)
+    filter!(pair -> last(pair) !== nothing, parsed)
 end
 
-parameter(parsed, field, default) = something(get(parsed, field, nothing), default)
-
-initmodels(args::AbstractVector, calibration::Calibration) = initmodels(parseparameterarguments(args), calibration)
-initmodels(calibration::Calibration) = initmodels(String[], calibration)
-
-function initmodels(parsed::AbstractDict, calibration::Calibration)
-    firm = Firm(parameter(parsed, :A, calibration.A), parameter(parsed, :α, calibration.α), parameter(parsed, :ρ, calibration.ρ))
-    household = Household(parameter(parsed, :ν, calibration.ν), parameter(parsed, :ϕ, calibration.ϕ), parameter(parsed, :r, calibration.r))
-    κᵇ = parameter(parsed, :κᵇ, calibration.κᵇ)
-    τ̄ = parameter(parsed, :τ̄, calibration.τ̄ / calibration.taxfactor) * calibration.taxfactor
-    government = iszero(calibration.κτ) ? CostlessGovernment(κᵇ, τ̄, calibration.υ) : Government(κᵇ, τ̄, calibration.υ, calibration.κτ)
-
-    signal = Signal(parameter(parsed, :ϵ, calibration.ϵ), parameter(parsed, :σ, calibration.σ))
-    climate = Climate(parameter(parsed, :γ, calibration.γ))
-
-    return household, firm, government, signal, climate
+"Apply only supplied overrides, retaining the dependent defaults in Calibration."
+function Calibration(parsed::AbstractDict)
+    overrides = Dict(field => parsed[field] for field in fieldnames(Calibration) if haskey(parsed, field))
+    calibration = Calibration(; overrides...)
+    if haskey(parsed, :preferredtax)
+        overrides[:τ̄] = parsed[:preferredtax] * calibration.taxfactor
+        return Calibration(; overrides...)
+    end
+    calibration
 end

@@ -1,6 +1,8 @@
 using Revise
 
 ## Setup
+import ArgParse
+import SHA
 import Roots
 import Printf
 import StaticArrays as SA
@@ -30,11 +32,13 @@ includet("../../src/agents/government.jl")
 
 includet("../../src/solve/equilibrium.jl")
 includet("../../src/solve/model.jl")
+includet("../../src/utils/arguments.jl")
 
 includet("../../src/solve/noclimate/dynamics.jl")
 includet("../../src/solve/noclimate/observables.jl")
 
-calibration = Calibration()
+options = parseparameterarguments(ARGS)
+calibration = Calibration(options)
 household = Household(calibration)
 firm = CESFirm(calibration)
 dirty = DirtyEnergy(calibration)

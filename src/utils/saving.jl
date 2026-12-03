@@ -1,6 +1,37 @@
-committedfilename() = normpath(joinpath(@__DIR__, "..", "..", "data", "committed", "committed-" * Dates.format(Dates.now(), "yyyymmdd-HHMMSS-sss") * ".jld2"))
+"Stable identity of the model primitives, independent of Julia's session hash seed."
+function modelhash(model::AbstractModel)
+    identity = IOBuffer()
+    for name in fieldnames(typeof(model))
+        component = getfield(model, name)
+        print(identity, name, "::", typeof(component), ';')
+        for field in fieldnames(typeof(component))
+            print(identity, field, '=', repr(getfield(component, field)), ';')
+        end
+    end
+    bytes2hex(SHA.sha256(take!(identity)))[1:16]
+end
 
-simulationfilename(name) = normpath(joinpath(@__DIR__, "..", "..", "data", "simulations", name * "-" * Dates.format(Dates.now(), "yyyymmdd-HHMMSS-sss") * ".jld2"))
+committedfilename(model) = normpath(joinpath(@__DIR__, "..", "..", "data", "committed", "committed-" * modelhash(model) * ".jld2"))
+
+simulationfilename(name, model) = normpath(joinpath(@__DIR__, "..", "..", "data", "simulations", name * "-" * modelhash(model) * ".jld2"))
+
+loadprimitive(file, name, type) = type((file["parameters/$(name)/$(field)"] for field in fieldnames(type))...)
+
+"Read the saved primitives, selecting the household, energy and government formulations at construction."
+function loadmodel(filename)
+    JLD2.jldopen(filename, "r") do file
+        household = loadprimitive(file, "household", haskey(file, "parameters/household/ϕ") ? Household : LinearHousehold)
+        firm = loadprimitive(file, "firm", CESFirm)
+        energy = haskey(file, "parameters/energy/α") ? loadprimitive(file, "energy", CESEnergy) : AdditiveEnergy()
+        dirty = loadprimitive(file, "dirty", DirtyEnergy)
+        clean = loadprimitive(file, "clean", CleanEnergy)
+        climate = loadprimitive(file, "climate", Climate)
+        bank = loadprimitive(file, "bank", Bank)
+        signal = loadprimitive(file, "signal", Signal)
+        government = loadprimitive(file, "government", iszero(file["parameters/government/κτ"]) ? CostlessGovernment : Government)
+        GeneralEquilibriumModel(household, firm, energy, dirty, clean, climate, bank, signal, government)
+    end
+end
 
 "Save each trajectory on its own time grid, retaining domain exits and the policy source."
 function savesimulations(filename, source, ensembles, names, seed, dt)
@@ -9,12 +40,14 @@ function savesimulations(filename, source, ensembles, names, seed, dt)
     parameters = first(first(ensembles).u).prob.p
     JLD2.jldopen(filename, "w") do file
         file["problem/source"] = abspath(source)
+        file["problem/parameterhash"] = modelhash(parameters.model)
         file["problem/seed"] = seed
         file["problem/dt"] = dt
-        file["problem/m"] = parameters.grid.m
+        file["problem/beliefcoordinate"] = beliefname(parameters.grid)
+        file["problem/$(beliefname(parameters.grid))"] = beliefnodes(parameters.grid)
         file["problem/xᶜ"] = parameters.grid.xᶜ
         file["problem/method"] = "Euler–Maruyama; physical conditional-type diffusion"
-        file["solution/order"] = string.(fieldnames(eltype(first(first(ensembles).u).u)))
+        file["solution/order"] = collect(string.(fieldnames(eltype(first(first(ensembles).u).u))))
         for (name, ensemble) in zip(names, ensembles), (i, path) in enumerate(ensemble.u)
             file["solution/$(name)/$(i)/time"] = path.t
             file["solution/$(name)/$(i)/states"] = reduce(hcat, path.u)
@@ -49,6 +82,7 @@ function savecommitted(diagnostics::F, filename, solution, scale, model) where F
     allocations = map(u -> first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=solution.prob.p.parameters.zguess)), states)
     JLD2.jldopen(filename, "w") do file
         file["problem/objective"] = "Government payoff maximisation"
+        file["problem/parameterhash"] = modelhash(model)
         file["problem/control"] = "Permit issuance a; levy τ(a,pᵈ)"
         file["problem/energyaggregation"] = string(typeof(model.energy))
         file["problem/implementationcost"] = model.government.κτ
@@ -97,7 +131,7 @@ function loadcommittedguess(filename)
     guess, scale
 end
 
-noncommittedfilename() = normpath(joinpath(@__DIR__, "..", "..", "data", "noncommitted", "noncommitted-" * Dates.format(Dates.now(), "yyyymmdd-HHMMSS-sss") * ".jld2"))
+noncommittedfilename(model) = normpath(joinpath(@__DIR__, "..", "..", "data", "noncommitted", "noncommitted-" * modelhash(model) * ".jld2"))
 
 "Save the time-dependent equilibrium and its stationary continuation without solver closures."
 savenoncommitted(filename, solution) = savenoncommitted(file -> nothing, filename, solution)
@@ -109,6 +143,7 @@ function savenoncommitted(diagnostics::F, filename, solution) where F
     mkpath(dirname(filename))
     JLD2.jldopen(filename, "w") do file
         file["problem/objective"] = "Non-committed government payoff maximisation with hidden deviations"
+        file["problem/parameterhash"] = modelhash(solution.model)
         file["problem/announcement"] = "Given issuance schedule; constant after the terminal date"
         file["problem/energyaggregation"] = string(typeof(solution.model.energy))
         file["problem/implementationcost"] = solution.model.government.κτ
