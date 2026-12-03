@@ -38,6 +38,7 @@ include("../src/utils/saving.jl")
     calibration = Calibration(options)
     model = GeneralEquilibriumModel(calibration)
     @test model.dirty.ζ == 2
+    @test GeneralEquilibriumModel(Calibration(parseparameterarguments(["--abatement-cost", "Inf"]))).dirty isa UnabatedDirtyEnergy
     @test model.dirty.γᵈ == model.government.υ == 0.4
     @test model.bank.θ == model.bank.θᶜ == 0.01
     @test options[:source] == "example.jld2"
@@ -50,7 +51,7 @@ end
 
 @testset "Saved model formulations" begin
     mktempdir() do directory
-        for calibration in (Calibration(), Calibration(; ϕ=2., ρᵉ=1., κτ=0., ζ=2.), Calibration{Float32}())
+        for calibration in (Calibration(), Calibration(; ζ=Inf), Calibration(; ϕ=2., ρᵉ=1., κτ=0., ζ=2.), Calibration{Float32}())
             model = GeneralEquilibriumModel(calibration)
             filename = joinpath(directory, "model.jld2")
             JLD2.jldopen(filename, "w") do file

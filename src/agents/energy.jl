@@ -54,28 +54,69 @@ struct DirtyEnergy{T <: Real} <: AbstractDirtyEnergy{T}
     ζ::T
 end
 
+"Dirty production without an intensive abatement margin, the ζ→∞ limit."
+struct UnabatedDirtyEnergy{T <: Real} <: AbstractDirtyEnergy{T}
+    kᵈ::T
+    γᵈ::T
+    η::T
+end
+
 DirtyEnergy(kᵈ, γᵈ, η, ζ) = DirtyEnergy(promote(kᵈ, γᵈ, η, ζ)...)
-DirtyEnergy(calibration::Calibration) = DirtyEnergy(calibration.kᵈ, calibration.γᵈ, calibration.η, calibration.ζ)
+UnabatedDirtyEnergy(kᵈ, γᵈ, η) = UnabatedDirtyEnergy(promote(kᵈ, γᵈ, η)...)
+DirtyEnergy(calibration::Calibration) = isinf(calibration.ζ) ? UnabatedDirtyEnergy(calibration.kᵈ, calibration.γᵈ, calibration.η) : DirtyEnergy(calibration.kᵈ, calibration.γᵈ, calibration.η, calibration.ζ)
 
 function dirtyoutput(p, expectedtax, de::DirtyEnergy)
     clamp(max((p - de.η * expectedtax) / de.γᵈ, p / (de.γᵈ + de.ζ * de.η^2)), zero(p + expectedtax), de.kᵈ)
 end
 
+dirtyoutput(p, expectedtax, de::UnabatedDirtyEnergy) = clamp((p - de.η * expectedtax) / de.γᵈ, zero(p + expectedtax), de.kᵈ)
+
 "Compliance chosen before the levy increment, from its conditional expected rate."
 dirtyabatement(expectedtax, xd, de::DirtyEnergy) = clamp(expectedtax / de.ζ, zero(expectedtax + xd), de.η * xd)
+dirtyabatement(expectedtax, xd, de::UnabatedDirtyEnergy) = zero(expectedtax + xd)
 
-dirtyemissions(expectedtax, xd, de::DirtyEnergy) = de.η * xd - dirtyabatement(expectedtax, xd, de)
+dirtyemissions(expectedtax, xd, de::AbstractDirtyEnergy) = de.η * xd - dirtyabatement(expectedtax, xd, de)
+
+abatementcost(h, de::DirtyEnergy) = de.ζ * h^2 / 2
+abatementcost(h, de::UnabatedDirtyEnergy) = zero(h)
+marginalabatementcost(h, de::DirtyEnergy) = de.ζ * h
+marginalabatementcost(h, de::UnabatedDirtyEnergy) = zero(h)
+abatementresponse(x, de::DirtyEnergy) = x / de.ζ
+abatementresponse(x, de::UnabatedDirtyEnergy) = zero(x)
+
+"Positive normalisation of distance to the zero-levy boundary."
+taxgap(τ, de::DirtyEnergy) = τ / de.ζ
+taxgap(τ, de::UnabatedDirtyEnergy) = τ * de.η^2 / de.γᵈ
+
+function dirtyresponses(de::DirtyEnergy, active, capacity)
+    χ = capacity ? zero(de.γᵈ) : inv(de.γᵈ + (active ? de.ζ * de.η^2 : zero(de.γᵈ)))
+    d = active && !capacity ? de.ζ * de.η * χ : zero(χ)
+    τp = d
+    τa = !active ? zero(χ) : capacity ? -de.ζ : -de.ζ * de.γᵈ * χ
+    χ, d, τp, τa
+end
+
+function dirtyresponses(de::UnabatedDirtyEnergy, active, capacity)
+    active && return zero(de.γᵈ), inv(de.η), inv(de.η), -de.γᵈ / de.η^2
+    capacity ? (zero(de.γᵈ), zero(de.γᵈ), zero(de.γᵈ), zero(de.γᵈ)) : (inv(de.γᵈ), zero(de.γᵈ), zero(de.γᵈ), zero(de.γᵈ))
+end
 
 "Conditional mean dirty cash flow, including abatement and avoided permit payments."
-function dirtyprofit(p, expectedtax, xd, de::DirtyEnergy)
+function dirtyprofit(p, expectedtax, xd, de::AbstractDirtyEnergy)
     h = dirtyabatement(expectedtax, xd, de)
-    (p - de.η * expectedtax) * xd - de.γᵈ * xd^2 / 2 + expectedtax * h - de.ζ * h^2 / 2
+    dirtyprofit(p, expectedtax, xd, h, de)
 end
 
+dirtyprofit(p, expectedtax, xd, h, de::DirtyEnergy) = (p - de.η * expectedtax) * xd - de.γᵈ * xd^2 / 2 + expectedtax * h - abatementcost(h, de)
+dirtyprofit(p, expectedtax, xd, h, de::UnabatedDirtyEnergy) = iszero(xd) ? zero(xd) : (p - de.η * expectedtax) * xd - de.γᵈ * xd^2 / 2
+
 "Constant-policy present value of dirty-sector profits."
-function dirtyvalue(p, expectedtax, xd, r, de::DirtyEnergy)
+function dirtyvalue(p, expectedtax, xd, r, de::AbstractDirtyEnergy)
     dirtyprofit(p, expectedtax, xd, de) / r
 end
+
+"Select zero permit prices when issuance covers installed capacity."
+permitprice(a, p, de::UnabatedDirtyEnergy) = a >= de.η * de.kᵈ ? zero(a + p) : max((p - de.γᵈ * a / de.η) / de.η, zero(a + p))
 
 "Inverse permit demand at a given energy price; zero prices allow excess issuance."
 function permitprice(a, p, de::DirtyEnergy)

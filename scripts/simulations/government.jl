@@ -59,9 +59,9 @@ noncommitted = MarkovParameters(model, grid, aᶜ, q, vᵈ, vᶜ, ratio, Val(:no
 committed = MarkovParameters(model, grid, aᶜ, q, vᵈ, vᶜ, ratio, Val(:committed))
 
 ## Simulate
-φ₀, x₀ = 0.9, 0.4
+φ₀, x₀ = 0.9, model.dirty.kᵈ * (0.46 / 3.61) # Initial capacity ratio in Baldwin et al. (2020).
 initialstate = MarkovState(log(φ₀ / (1 - φ₀)), x₀, 0., 0., 0.)
-horizon = get(options, :horizon, 150.)
+horizon = 150.
 times = 0.:1.:horizon
 trajectories = get(options, :trajectories, 1_000)
 seed = get(options, :seed, UInt64(20261202))
@@ -88,11 +88,13 @@ filename = savesimulations(simulationfilename("government", model), source, ense
 ## Figures
 # Compare all paths over their common support; never condition means on surviving inside the grid.
 lasttime = minimum(last(path.t) for paths in ensembles for path in paths.u)
-dates = filter(time -> time <= lasttime, times)
+dates = filter(time -> time ≤ lasttime, times)
 CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=15, linewidth=2)
 figure = CairoMakie.Figure(size=(1250, 1000))
 CairoMakie.Label(figure[0, 1:3], "Paths conditional on the true government type"; fontsize=21)
+
 labels = (L"\phi\;[\mathrm{probability}]", L"x_c\;[\mathrm{capacity}]", L"q\;[\mathrm{value}/\mathrm{capacity}]", L"\tau\;[\mathrm{value}/\mathrm{emissions}]", L"e\;[\mathrm{emissions}/\mathrm{year}]", L"L\;[\mathrm{value}]", L"\int_0^t e_s\,ds\;[\mathrm{emissions}]", L"\int_0^t e^{-rs}w_s\,ds\;[\mathrm{value}]", L"\int_0^t e^{-rs}(w_s-\kappa_\tau\tau_s^2/2)\,ds\;[\mathrm{value}]")
+
 axes = [CairoMakie.Axis(figure[fld(k - 1, 3) + 1, mod(k - 1, 3) + 1]; xlabel="Calendar time (years)", ylabel=label) for (k, label) in enumerate(labels)]
 for (paths, name, colour) in zip(ensembles, ("Non-committed", "Committed"), ("#D55E00", "#0072B2"))
     states = [path(time) for time in dates, path in paths.u]

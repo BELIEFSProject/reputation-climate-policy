@@ -92,7 +92,7 @@ function committedallocationat(model, xᶜ, vᵈ, vᶜ, q, z, τ; geometry=commi
     investment = cleaninvestment(q, clean)
     welfare = w(geometry.n, xᵈ, h, investment, xᶜ, geometry.y, household, dirty, clean, model.government, model.climate.γ)
     pᵈ, pᶜ = geometry.p .* energymarginals(xᵈ, xᶜ, model.energy)
-    profit = (pᵈ - dirty.η * τ) * xᵈ - dirty.γᵈ * xᵈ^2 / 2 + τ * h - dirty.ζ * h^2 / 2
+    profit = dirtyprofit(pᵈ, τ, xᵈ, h, dirty)
     payoff = governmentpayoff(welfare, τ, model.government)
     ω = wage(z, geometry.n, household)
     L = liquidity(z, geometry.n, household, firm, bank.δᴸ)
@@ -163,10 +163,7 @@ function committedderivatives(model, allocation, λq, λvᵈ; creditbranch=:auto
     function derivatives(creditbranch, dirtybranch)
         g = committedgeometry(model, allocation.z, allocation.vᵈ, allocation.vᶜ; creditbranch)
         capacity = dirtybranch === :capacity || (dirtybranch === :auto && allocation.xᵈ >= dirty.kᵈ)
-        χ = capacity ? zero(margin) : inv(dirty.γᵈ + (active ? dirty.ζ * dirty.η^2 : zero(margin)))
-        issuancesupply = active && !capacity ? dirty.ζ * dirty.η * χ : zero(margin)
-        τp = active && !capacity ? dirty.ζ * dirty.η * χ : zero(margin)
-        τa = !active ? zero(margin) : capacity ? -dirty.ζ : -dirty.ζ * dirty.γᵈ * χ
+        χ, issuancesupply, τp, τa = dirtyresponses(dirty, active, capacity)
         gᵈ, gᶜ = energymarginals(allocation.xᵈ, allocation.xᶜ, model.energy)
         hessian = energyhessian(allocation.xᵈ, allocation.xᶜ, model.energy)
         jacobian = SA.SMatrix{2, 2}(g.xz, -χ * gᵈ * g.pz, -gᵈ, one(margin) - χ * g.p * hessian[1, 1])
@@ -180,10 +177,10 @@ function committedderivatives(model, allocation, λq, λvᵈ; creditbranch=:auto
         ∂pᶜ = gᶜ * ∂p + g.p * (hessian[2, 1] * ∂xᵈ + hessian[2, 2] * capacitydirection)
         direction = SA.SVector(zero(margin), zero(margin), zero(margin), one(margin))
         ∂τ = τp * ∂pᵈ + τa * direction
-        ∂h = active ? dirty.η * ∂xᵈ - direction : zero(direction)
+        ∂h = abatementresponse(∂τ, dirty)
         ∂e = dirty.η * ∂xᵈ - ∂h
         ∂y = g.yz * ∂z + SA.SVector(zero(margin), g.yv, g.yvᶜ, zero(margin))
-        ∂w = (1 - model.climate.γ * allocation.e) * ∂y - household.ν * allocation.n^inversefrisch(household) * ∂n - model.government.υ * allocation.xᵈ * ∂xᵈ - dirty.ζ * allocation.h * ∂h - model.climate.γ * allocation.y * ∂e - model.government.κτ * allocation.τ * ∂τ
+        ∂w = (1 - model.climate.γ * allocation.e) * ∂y - household.ν * allocation.n^inversefrisch(household) * ∂n - model.government.υ * allocation.xᵈ * ∂xᵈ - marginalabatementcost(allocation.h, dirty) * ∂h - model.climate.γ * allocation.y * ∂e - model.government.κτ * allocation.τ * ∂τ
         ∂π = allocation.xᵈ * ∂pᵈ - allocation.e * ∂τ
         ∂w, ∂pᶜ, ∂π
     end
@@ -303,7 +300,7 @@ end
 
 ## Stationary tail with interior dirty utilisation
 
-"Stationary tail at p=rq; return gradients of f=vᵈ-πd/r, g=w/r and τ in (xᶜ,vᵈ,q)."
+"Stationary chart at p=rq; return gradients of f=vᵈ-πd/r, g=payoff/r, τ and issuance in (xᶜ,vᵈ,q)."
 function committedtail(model, xᶜ, vᵈ, q)
     r = model.household.r
     xᶜ = max(xᶜ, eps(one(float(xᶜ))))
@@ -322,7 +319,7 @@ function committedtail(model, xᶜ, vᵈ, q)
     xᵈ = geometry.x - xᶜ
     τ = (geometry.p - model.dirty.γᵈ * xᵈ) / model.dirty.η
     # Extend the interior tail smoothly to infeasible trial points; validate after the solve.
-    h = τ / model.dirty.ζ
+    h = abatementresponse(τ, model.dirty)
     allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, min(q, model.clean.c), z, τ; geometry, xᵈ, h, a=model.dirty.η * xᵈ - h)
     ∂vᶜ = SA.SVector(q, zero(q), xᶜ)
     ∂z = (SA.SVector(zero(q), -geometry.pv, r) - geometry.pvᶜ * ∂vᶜ) / geometry.pz
@@ -330,13 +327,13 @@ function committedtail(model, xᶜ, vᵈ, q)
     ∂p = SA.SVector(zero(q), zero(q), r)
     ∂xᵈ = geometry.xz * ∂z + SA.SVector(-one(q), geometry.xv, zero(q)) + geometry.xvᶜ * ∂vᶜ
     ∂τ = (∂p - model.dirty.γᵈ * ∂xᵈ) / model.dirty.η
-    ∂h = ∂τ / model.dirty.ζ
+    ∂h = abatementresponse(∂τ, model.dirty)
     ∂e = model.dirty.η * ∂xᵈ - ∂h
     ∂y = geometry.yz * ∂z + SA.SVector(zero(q), geometry.yv, zero(q)) + geometry.yvᶜ * ∂vᶜ
-    ∂w = (1 - model.climate.γ * allocation.e) * ∂y - model.household.ν * geometry.n^inversefrisch(model.household) * ∂n - model.government.υ * xᵈ * ∂xᵈ - model.dirty.ζ * h * ∂h - model.climate.γ * geometry.y * ∂e - model.government.κτ * τ * ∂τ
+    ∂w = (1 - model.climate.γ * allocation.e) * ∂y - model.household.ν * geometry.n^inversefrisch(model.household) * ∂n - model.government.υ * xᵈ * ∂xᵈ - marginalabatementcost(h, model.dirty) * ∂h - model.climate.γ * geometry.y * ∂e - model.government.κτ * τ * ∂τ
     ∂f = SA.SVector(zero(q), one(q), zero(q)) - (xᵈ * ∂p - allocation.e * ∂τ) / r
 
-    allocation, ∂f, ∂w / r, ∂τ
+    allocation, ∂f, ∂w / r, ∂τ, ∂e
 end
 
 committedcomplementarity(a, b) = hypot(a, b) - a - b

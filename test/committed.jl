@@ -44,7 +44,7 @@ include("../src/utils/arguments.jl")
     model = GeneralEquilibriumModel(Calibration{Float32}(; A=2f0))
     @test model.household.r isa Float32
     @test model.firm.A == 2
-    @test model.firm.ρ ≈ Float32(-0.5)
+    @test model.firm.ρ ≈ Float32(1 - inv(0.46))
     @test model.government.κτ isa Float32
     @test model.signal.σ isa Float32
     @test model.climate.γ isa Float32
@@ -60,7 +60,7 @@ end
     @test Household(0.7, 1, 0.04) isa LinearHousehold
     @test Household(0.7, 1 + 1e-9, 0.04) isa Household
     for ϕ in (0.5, 1.0, 2.0)
-        model = GeneralEquilibriumModel(Calibration(; ϕ, ρᵉ=1.0, κτ=0.0))
+        model = GeneralEquilibriumModel(Calibration(; ϕ, αᵉ=0.5, ρᵉ=1.0, κτ=0.0))
         household, firm, bank = model.household, model.firm, model.bank
         @test model isa AbstractModel{typeof(household), typeof(firm)}
         for z in (0.2, 1.0, 3.0), employment in (0.4, 1.5)
@@ -88,7 +88,7 @@ end
         @test ratio isa T
         @test ratio ≈ z
     end
-    model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))
+    model = GeneralEquilibriumModel(Calibration(; αᵉ=0.5, ρᵉ=1.0, κτ=0.0))
     for issuance in (0.0, 0.2, 0.8)
         allocation = committedallocation(model, 0.8, 0.6, 3.0, 4.5, issuance)
         @test inputratio(allocation.p, allocation.xᶜ + allocation.xᵈ, model) ≈ allocation.z
@@ -96,7 +96,7 @@ end
 end
 
 @testset "No-policy comparison with bank constraints" begin
-    model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))
+    model = GeneralEquilibriumModel(Calibration(; αᵉ=0.5, ρᵉ=1.0, κτ=0.0))
     trace, origin, steady = solvenopolicy(model, 0.4)
     @test SciMLBase.successful_retcode(trace)
     @test origin < -400
@@ -121,10 +121,10 @@ end
 end
 
 @testset "Infeasible stationary-tail trials" begin
-    model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))
+    model = GeneralEquilibriumModel(Calibration(; αᵉ=0.5, ρᵉ=1.0, κτ=0.0))
     xᶜ, vᵈ, q = eps(), 1.093967270380198, 831.4318180277892
     @test_throws DomainError committedtail(model, xᶜ, vᵈ, q)
-    parameters = CommittedParameters(model, 0.4, 1.0)
+    parameters = CommittedParameters(model, 0.4, 1.0, ComplementarityBoundary())
     trial = SA.SVector(xᶜ, q, vᵈ, q * xᶜ, 0.0, 0.0, 0.0, 0.0)
     boundary = terminalboundary(trial, parameters)
     @test all(isfinite, boundary)
@@ -134,7 +134,7 @@ end
 end
 
 @testset "Green equity and physical equations" begin
-    calibration = Calibration(; ρᵉ=1.0, κτ=0.0)
+    calibration = Calibration(; ζ=1.0, αᵉ=0.5, ρᵉ=1.0, κτ=0.0)
     model = GeneralEquilibriumModel(calibration)
     @test model.government.υ == model.dirty.γᵈ
     @test model.bank.θᶜ == model.bank.θ
@@ -194,7 +194,7 @@ end
         @test ∂τ[j] ≈ (ar.τ - al.τ) / (2h) rtol=1e-4 atol=1e-7
     end
 
-    parameters = CommittedParameters(model, 0.4, reference.z)
+    parameters = CommittedParameters(model, 0.4, reference.z, ComplementarityBoundary())
     scale = SA.SVector(1.0, 4.0, 3.125, 4.0, 20.0, 5.0, 6.4, 5.0)
     scaled = ScaledCommittedParameters(parameters, 80.0, scale)
     for (vᵈ, λvᵈ) in ((0.0, -0.2), (0.6, 0.0))
@@ -237,7 +237,7 @@ end
 end
 
 @testset "Welfare-maximising policy bounds" begin
-    model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))
+    model = GeneralEquilibriumModel(Calibration(; αᵉ=0.5, ρᵉ=1.0, κτ=0.0))
     for (xᶜ, vᶜ) in ((0.4, 3.0), (0.05, 10.0)), (λq, λvᵈ, λvᶜ) in ((0.0, 0.0, 0.0), (-0.1, -0.2, -0.3), (0.1, 0.2, 0.3), (0.1, -2.0, 0.0))
         selected = first(committedpolicy(model, xᶜ, 0.6, vᶜ, 4.5, λq, λvᵈ, λvᶜ))
         value = selected.welfare - (λq + xᶜ * λvᶜ) * selected.p - λvᵈ * selected.profit
@@ -300,7 +300,7 @@ end
 end
 
 @testset "Zero-price permits and fixed issuance" begin
-    model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))
+    model = GeneralEquilibriumModel(Calibration(; αᵉ=0.5, ρᵉ=1.0, κτ=0.0))
     for issuance in (0.0, 0.2, 0.8, 1.0, 1.2)
         allocation = committedallocation(model, 0.8, 0.6, 3.0, 4.5, issuance)
         @test allocation.a == issuance
@@ -318,13 +318,13 @@ end
 
 @testset "Issuance tail multiplier scaling" begin
     for ζ in (0.5, 2.0)
-        model = GeneralEquilibriumModel(Calibration(; ζ, ρᵉ=1.0, κτ=0.0))
+        model = GeneralEquilibriumModel(Calibration(; ζ, αᵉ=0.5, ρᵉ=1.0, κτ=0.0))
         reference = committedstationary(model, 0.0)
         tail, ∂f, ∂g, ∂τ = committedtail(model, reference.xᶜ, reference.vᵈ, reference.q)
         λvᶜ, valuationmultiplier, issuancemultiplier, investmentmultiplier = 0.3, 0.2, 0.4, 0.5
         gradient = ∂g + valuationmultiplier * ∂f - SA.SVector(0, 0, investmentmultiplier) + issuancemultiplier * ∂τ / ζ
         endpoint = SA.SVector(reference.xᶜ, reference.q, reference.vᵈ, reference.q * reference.xᶜ, gradient[1] - reference.q * λvᶜ, gradient[3] - reference.xᶜ * λvᶜ, gradient[2], λvᶜ)
-        parameters = CommittedParameters(model, reference.xᶜ, reference.z)
+        parameters = CommittedParameters(model, reference.xᶜ, reference.z, ComplementarityBoundary())
         allocation, recoveredissuance, recoveredinvestment = committedterminal(endpoint, parameters)
         @test recoveredissuance ≈ issuancemultiplier atol=1e-9
         @test recoveredinvestment ≈ investmentmultiplier atol=1e-9

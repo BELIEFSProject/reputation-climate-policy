@@ -44,16 +44,23 @@ includet("../../src/utils/arguments.jl")
 options = parseparameterarguments(ARGS)
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration)
-xᶜ₀ = 0.4
+xᶜ₀ = calibration.kᵈ * (0.46 / 3.61) # Initial clean/dirty capacity ratio in Baldwin et al. (2020), Table A.1.
 
 ## Solve
 # Full-information commitment (φ=1), choosing permit issuance a.
-horizon = get(options, :horizon, 1_000.)
+horizon = 150.
 if haskey(options, :source)
     guess, previousscale = loadcommittedguess(options[:source])
-    solution, scale = solvecommitted(model, xᶜ₀, guess, previousscale; horizon, nodes=101, tolerance=1e-5, adaptive=false, maxiters=200, verbose=true)
+    solution, scale = solvecommitted(model, xᶜ₀, guess, previousscale; horizon, nodes=151, tolerance=1e-8, adaptive=false, maxiters=200, verbose=true)
 else
-    solution, scale = solvecommitted(model, xᶜ₀; horizon, nodes=101, tolerance=1e-5, adaptive=false, maxiters=200, verbose=true)
+    # Select a terminal regime on a short horizon before extending the stationary tail.
+    solution, scale = solvecommitted(model, xᶜ₀; horizon=100., nodes=31, tolerance=1e-8, adaptive=false, maxiters=40, verbose=true)
+    guess = let previous=solution, previousscale=scale
+        s -> previous(s) .* previousscale
+    end
+    boundary = solution.prob.p.parameters.boundary
+    boundaries = (boundary, filter(b -> b != boundary, defaultboundaries(model.dirty))...)
+    solution, scale = solvecommitted(model, xᶜ₀, guess, boundaries; horizon, nodes=151, tolerance=1e-8, adaptive=false, maxiters=40, verbose=true)
 end
 
 ## Diagnostics
@@ -64,7 +71,7 @@ Printf.@printf("Initial: xc=%.6f q=%.6f vd=%.6f vc=%.6f issuance=%.6f tax=%.6f h
 Printf.@printf("Initial credit: loans=%.6f limit=%.6f multiplier=%.6f\n", initial.L, initial.L̄, initial.μ)
 
 xᶜ, q, vᵈ, vᶜ, λxᶜ, λq, λvᵈ, λvᶜ = solution(1.0) .* scale
-tail, ∂f, ∂g, ∂τ = committedtail(model, xᶜ, vᵈ, q)
+tail = first(committedterminal(SA.SVector(xᶜ, q, vᵈ, vᶜ, λxᶜ, λq, λvᵈ, λvᶜ), solution.prob.p.parameters))
 Printf.@printf("Terminal: xc=%.6f q=%.6f vd=%.6f vc=%.6f issuance=%.6f tax=%.6f xd=%.6f h=%.6f emissions=%.6f\n", xᶜ, q, vᵈ, vᶜ, tail.a, tail.τ, tail.xᵈ, tail.h, tail.e)
 Printf.@printf("Collocation: retcode=%s residual=%.3e nodes=%d\n", string(solution.retcode), maximum(abs, solution.resid), length(solution.t))
 valuations, valuationresiduals = committedvaluation(solution, scale, model)
@@ -90,7 +97,7 @@ if isinteractive()
         first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=solution.prob.p.parameters.zguess))
     end
     terminalstate = last(states)
-    reference = first(committedtail(model, terminalstate[1], terminalstate[3], terminalstate[2]))
+    reference = first(committedterminal(terminalstate, solution.prob.p.parameters))
     cleanprofits = map(a -> cleanprofit(a.pᶜ, a.xᶜ, a.investment, model.clean), allocations)
     unusedpermits = map(a -> a.a - a.e, allocations)
     referenceprofit = cleanprofit(reference.pᶜ, reference.xᶜ, reference.investment, model.clean)
@@ -108,7 +115,7 @@ if isinteractive()
     labels = (L"q\;[\mathrm{value}/\mathrm{capacity}]", L"x_c\;[\mathrm{capacity}]", L"x\;[\mathrm{energy}/\mathrm{year}]", L"p\;[\mathrm{value}/\mathrm{energy}]", L"z\;[\mathrm{energy}/\mathrm{labour}]", L"n\;[\mathrm{labour}/\mathrm{year}]", L"\omega\;[\mathrm{value}/\mathrm{labour}]", L"y\;[\mathrm{value}/\mathrm{year}]", L"x_d\;[\mathrm{energy}/\mathrm{year}]", L"\dot{x}_c\;[\mathrm{capacity}/\mathrm{year}]", L"e\;[\mathrm{emissions}/\mathrm{year}]", L"L\;[\mathrm{value}]", L"\pi_d\;[\mathrm{value}/\mathrm{year}]", L"\pi_c\;[\mathrm{value}/\mathrm{year}]", L"w\;[\mathrm{value}/\mathrm{year}]", L"a\;[\mathrm{emissions}/\mathrm{year}]", L"\tau\;[\mathrm{value}/\mathrm{emissions}]", L"h\;[\mathrm{emissions}/\mathrm{year}]", L"v_d\;[\mathrm{value}]", L"v_c\;[\mathrm{value}]", L"\bar{L}\;[\mathrm{value}]", L"\mu\;[\mathrm{year}^{-1}]", L"a-e\;[\mathrm{emissions}/\mathrm{year}]")
     colour, benchmarkcolour, referencecolour = "#0072B2", "#D55E00", "#666666"
     allocationnames = (allocationnames..., :pᵈ, :pᶜ, :payoff)
-    labels = (labels..., L"p_d\;[\mathrm{value}/\mathrm{energy}]", L"p_c\;[\mathrm{value}/\mathrm{energy}]", L"\widetilde w\;[\mathrm{value}/\mathrm{year}]")
+    labels = (labels..., L"p_d\;[\mathrm{value}/\mathrm{energy}]", L"p_c\;[\mathrm{value}/\mathrm{energy}]", L"w\;[\mathrm{value}/\mathrm{year}]")
 
     CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=15, linewidth=2)
     committedfigure = CairoMakie.Figure(size=(1440, 1900))

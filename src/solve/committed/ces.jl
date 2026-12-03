@@ -141,7 +141,78 @@ function committedpolicy(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, λq
     selected, ∂w, ∂p, ∂π
 end
 
-"Interior stationary tail: solve pᶜ=rq, then differentiate both market-clearing equations."
+"With h=0, a binding quota directly fixes dirty output."
+function committedunabatedallocation(model, xᶜ, vᵈ, vᶜ, q, a, untaxed::CommittedAllocation)
+    dirty = model.dirty
+    xᵈ = min(a / dirty.η, untaxed.xᵈ)
+    g = energygeometry(model, xᵈ, xᶜ, vᵈ, vᶜ)
+    pᵈ = g.p * first(energymarginals(xᵈ, xᶜ, model.energy))
+    τ = a >= dirty.η * untaxed.xᵈ ? zero(a + q) : max((pᵈ - dirty.γᵈ * xᵈ) / dirty.η, zero(a + q))
+    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, g.x / g.n, τ; geometry=g, xᵈ, a)
+end
+
+function committedallocation(model::GeneralEquilibriumModel{H, F, E, D}, xᶜ, vᵈ, vᶜ, q, a) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy, D <: UnabatedDirtyEnergy}
+    untaxed = committedtaxallocation(model, xᶜ, vᵈ, vᶜ, q, zero(a))
+    committedunabatedallocation(model, xᶜ, vᵈ, vᶜ, q, a, untaxed)
+end
+
+function committedallocation(model::GeneralEquilibriumModel{H, F, AdditiveEnergy, D}, xᶜ, vᵈ, vᶜ, q, a) where {H <: AbstractHousehold, F <: AbstractFirm, D <: UnabatedDirtyEnergy}
+    untaxed = committedtaxallocation(model, xᶜ, vᵈ, vᶜ, q, zero(a))
+    committedunabatedallocation(model, xᶜ, vᵈ, vᶜ, q, a, untaxed)
+end
+
+committedallocation(model::GeneralEquilibriumModel{H, F, E, D}, xᶜ, vᵈ, vᶜ, q, a, bounds::Tuple) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy, D <: UnabatedDirtyEnergy} = committedallocation(model, xᶜ, vᵈ, vᶜ, q, a)
+
+"Issuance choice without direct abatement; zero emissions may have an infinite permit price."
+function committedunabatedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ)
+    xᶜ = max(xᶜ, eps(one(float(xᶜ))))
+    vᵈ, vᶜ = max(vᵈ, zero(vᵈ)), max(vᶜ, zero(vᶜ))
+    dirty = model.dirty
+    pricecostate = λq + xᶜ * λvᶜ
+    untaxed = committedtaxallocation(model, xᶜ, vᵈ, vᶜ, q, zero(q))
+    upper = dirty.η * untaxed.xᵈ
+    allocation = a -> committedunabatedallocation(model, xᶜ, vᵈ, vᶜ, q, a, untaxed)
+    shutdown = allocation(zero(upper))
+    unregulated = allocation(dirty.η * dirty.kᵈ)
+    value = a -> a.payoff - pricecostate * a.pᶜ - λvᵈ * a.profit
+    breaks = [zero(upper), upper]
+    leftgap = committedgeometry(model, shutdown.z, vᵈ, vᶜ).creditgap
+    rightgap = committedgeometry(model, untaxed.z, vᵈ, vᶜ).creditgap
+    if signbit(leftgap) != signbit(rightgap)
+        gap = a -> committedgeometry(model, allocation(a).z, vᵈ, vᶜ).creditgap
+        push!(breaks, Roots.find_zero(gap, (zero(upper), upper), Roots.Bisection()))
+    end
+    sort!(unique!(breaks))
+    candidates = copy(breaks)
+    for j in 1:(length(breaks) - 1)
+        lower, higher = breaks[j], breaks[j + 1]
+        midpoint = allocation((lower + higher) / 2)
+        creditbranch = committedgeometry(model, midpoint.z, vᵈ, vᶜ).creditgap > 0 ? :binding : :slack
+        slope = a -> begin
+            iszero(a) && !isfinite(shutdown.payoff) && return oftype(a, Inf)
+            current = allocation(a)
+            ∂w, ∂p, ∂π = committedderivatives(model, current, pricecostate, λvᵈ; creditbranch, dirtybranch=:interior)
+            ∂w[4] - pricecostate * ∂p[4] - λvᵈ * ∂π[4]
+        end
+        if signbit(slope(lower)) != signbit(slope(higher))
+            push!(candidates, Roots.find_zero(slope, (lower, higher), Roots.Bisection()))
+        end
+    end
+    selected = unregulated
+    for a in candidates
+        current = allocation(a)
+        if value(current) > value(selected)
+            selected = iszero(current.τ) ? unregulated : current
+        end
+    end
+    ∂w, ∂p, ∂π = committedderivatives(model, selected, pricecostate, λvᵈ)
+    selected, ∂w, ∂p, ∂π
+end
+
+committedpolicy(model::GeneralEquilibriumModel{H, F, E, D}, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ; zguess=one(xᶜ)) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy, D <: UnabatedDirtyEnergy} = committedunabatedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ)
+committedpolicy(model::GeneralEquilibriumModel{H, F, AdditiveEnergy, D}, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ; zguess=one(xᶜ)) where {H <: AbstractHousehold, F <:AbstractFirm, D <: UnabatedDirtyEnergy} = committedunabatedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ)
+
+"Stationary chart, including the full-abatement boundary; differentiate both market-clearing equations."
 function committedtail(model::AbstractModel{H, F, E}, xᶜ, vᵈ, q) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
     r = model.household.r
     xᶜ, vᵈ, q = max(xᶜ, eps(one(float(xᶜ)))), max(vᵈ, zero(vᵈ)), max(q, eps(one(float(q))))
@@ -155,7 +226,8 @@ function committedtail(model::AbstractModel{H, F, E}, xᶜ, vᵈ, q) where {H <:
     gᵈ, gᶜ = energymarginals(xᵈ, xᶜ, model.energy)
     hessian = energyhessian(xᵈ, xᶜ, model.energy)
     τ = (g.p * gᵈ - model.dirty.γᵈ * xᵈ) / model.dirty.η
-    allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, min(q, model.clean.c), g.x / g.n, τ; geometry=g, xᵈ, h=τ / model.dirty.ζ, a=model.dirty.η * xᵈ - τ / model.dirty.ζ)
+    h = abatementresponse(τ, model.dirty)
+    allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, min(q, model.clean.c), g.x / g.n, τ; geometry=g, xᵈ, h, a=model.dirty.η * xᵈ - h)
     jacobian = SA.SMatrix{2, 2}(g.xz, g.pz * gᶜ, -gᵈ, g.p * hessian[2, 1])
     forcing = SA.SMatrix{2, 3}(gᶜ - g.xvᶜ * q, -g.pvᶜ * q * gᶜ - g.p * hessian[2, 2], -g.xv, -g.pv * gᶜ, -g.xvᶜ * xᶜ, r - g.pvᶜ * xᶜ * gᶜ)
     responses = jacobian \ forcing
@@ -165,10 +237,10 @@ function committedtail(model::AbstractModel{H, F, E}, xᶜ, vᵈ, q) where {H <:
     ∂p = g.pz * ∂z + SA.SVector(zero(q), g.pv, zero(q)) + g.pvᶜ * ∂vᶜ
     ∂pᵈ = gᵈ * ∂p + g.p * (hessian[1, 1] * ∂xᵈ + hessian[1, 2] * SA.SVector(one(q), zero(q), zero(q)))
     ∂τ = (∂pᵈ - model.dirty.γᵈ * ∂xᵈ) / model.dirty.η
-    ∂h = ∂τ / model.dirty.ζ
+    ∂h = abatementresponse(∂τ, model.dirty)
     ∂e = model.dirty.η * ∂xᵈ - ∂h
     ∂y = g.yz * ∂z + SA.SVector(zero(q), g.yv, zero(q)) + g.yvᶜ * ∂vᶜ
-    ∂w = (1 - model.climate.γ * allocation.e) * ∂y - model.household.ν * g.n^inversefrisch(model.household) * ∂n - model.government.υ * xᵈ * ∂xᵈ - model.dirty.ζ * allocation.h * ∂h - model.climate.γ * g.y * ∂e - model.government.κτ * τ * ∂τ
+    ∂w = (1 - model.climate.γ * allocation.e) * ∂y - model.household.ν * g.n^inversefrisch(model.household) * ∂n - model.government.υ * xᵈ * ∂xᵈ - marginalabatementcost(allocation.h, model.dirty) * ∂h - model.climate.γ * g.y * ∂e - model.government.κτ * τ * ∂τ
     ∂f = SA.SVector(zero(q), one(q), zero(q)) - (xᵈ * ∂pᵈ - allocation.e * ∂τ) / r
-    allocation, ∂f, ∂w / r, ∂τ
+    allocation, ∂f, ∂w / r, ∂τ, ∂e
 end

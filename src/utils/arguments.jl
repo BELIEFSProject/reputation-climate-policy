@@ -41,9 +41,6 @@ function parameterargumentsettings()
         "--source"
             arg_type = String
             help = "Saved input and its calibration (initial guess only for committed solves); otherwise use the exact parameter-hash filename."
-        "--horizon"
-            arg_type = Float64
-            help = "Calendar horizon for committed solves or simulations; non-committed solves retain the saved announcement horizon."
         "--trajectories"
             arg_type = Int
             help = "Simulation paths per government type or initial reputation."

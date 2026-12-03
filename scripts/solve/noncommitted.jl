@@ -53,12 +53,15 @@ model = GeneralEquilibriumModel(calibration)
 source = get(options, :source) do
     committedfilename(model)
 end
+if !isfile(source)
+    error("Committed solution not found: $(source). Run scripts/solve/committed.jl with the same calibration and confirm that it saves successfully, or supply an existing file with --source.")
+end
 model = loadmodel(source)
 dates, announcements, terminalstate = JLD2.jldopen(source, "r") do file
     file["solution/time"], file["solution/allocation/a"], file["solution/states"][:, end]
 end
-horizon = last(dates)
-a∞ = first(committedtail(model, terminalstate[1], terminalstate[3], terminalstate[2])).a
+horizon = 150.
+a∞ = max(first(committedtail(model, terminalstate[1], terminalstate[3], min(terminalstate[2], model.clean.c))).a, zero(horizon))
 announcements[end] = a∞
 aᶜ = FI.linear_interp(dates, announcements)
 @info "Loaded committed announcement" source horizon parameterhash=modelhash(model)

@@ -23,7 +23,7 @@ function loadmodel(filename)
         household = loadprimitive(file, "household", haskey(file, "parameters/household/ϕ") ? Household : LinearHousehold)
         firm = loadprimitive(file, "firm", CESFirm)
         energy = haskey(file, "parameters/energy/α") ? loadprimitive(file, "energy", CESEnergy) : AdditiveEnergy()
-        dirty = loadprimitive(file, "dirty", DirtyEnergy)
+        dirty = loadprimitive(file, "dirty", haskey(file, "parameters/dirty/ζ") ? DirtyEnergy : UnabatedDirtyEnergy)
         clean = loadprimitive(file, "clean", CleanEnergy)
         climate = loadprimitive(file, "climate", Climate)
         bank = loadprimitive(file, "bank", Bank)
@@ -80,6 +80,7 @@ function savecommitted(diagnostics::F, filename, solution, scale, model) where F
     mkpath(dirname(filename))
     states = map(u -> SA.SVector{8}(u) .* scale, solution.u)
     allocations = map(u -> first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=solution.prob.p.parameters.zguess)), states)
+    tail, issuancemultiplier, investmentmultiplier, issuancegap = committedterminal(last(states), solution.prob.p.parameters)
     JLD2.jldopen(filename, "w") do file
         file["problem/objective"] = "Government payoff maximisation"
         file["problem/parameterhash"] = modelhash(model)
@@ -89,7 +90,9 @@ function savecommitted(diagnostics::F, filename, solution, scale, model) where F
         file["problem/issuancebound"] = model.dirty.η * model.dirty.kᵈ
         file["problem/φ₀"] = one(model.household.r)
         file["problem/horizon"] = solution.prob.p.horizon
-        file["problem/tail"] = "Stationary allocation with interior dirty utilisation and partial compliance"
+        file["problem/tail"] = "Stationary allocation with interior dirty utilisation and bounded issuance, including full abatement"
+        file["problem/boundary"] = string(typeof(solution.prob.p.parameters.boundary))
+        file["problem/tailissuance"] = max(tail.a, zero(tail.a))
         file["solution/time"] = solution.t .* solution.prob.p.horizon
         file["solution/normalisedtime"] = solution.t
         file["solution/states"] = reduce(hcat, states)
@@ -97,6 +100,12 @@ function savecommitted(diagnostics::F, filename, solution, scale, model) where F
         file["solution/order"] = ["xᶜ", "q", "vᵈ", "vᶜ", "λxᶜ", "λq", "λvᵈ", "λvᶜ"]
         file["diagnostics/retcode"] = string(solution.retcode)
         file["diagnostics/residual"] = maximum(abs, solution.resid)
+        file["diagnostics/terminalissuancemultiplier"] = issuancemultiplier
+        file["diagnostics/terminalinvestmentmultiplier"] = investmentmultiplier
+        file["diagnostics/terminalissuancegap"] = issuancegap
+        for name in fieldnames(typeof(tail))
+            file["solution/tail/$(name)"] = getfield(tail, name)
+        end
         diagnostics(file)
         for name in fieldnames(eltype(allocations))
             file["solution/allocation/$(name)"] = map(a -> getfield(a, name), allocations)
