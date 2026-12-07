@@ -1,246 +1,117 @@
-"Clear composite-energy demand for given sector quantities and public collateral values."
-function energygeometry(model::AbstractModel, xᵈ, xᶜ, vᵈ, vᶜ)
-    x = energyaggregate(xᵈ, xᶜ, model.energy)
-    z = committedroot(z -> committedgeometry(model, z, vᵈ, vᶜ).x - x, (:energybundle, xᵈ, xᶜ, vᵈ, vᶜ); upper=one(x))
-    committedgeometry(model, z, vᵈ, vᶜ)
+function energyresidual(z, (model, xᵈ, xᶜ, vᵈ, vᶜ))
+    productionallocation(model, z, vᵈ, vᶜ).x - energyaggregate(xᵈ, xᶜ, model.energy)
 end
 
-"Bracketed scalar market clearing; taxrule returns the expected levy at the dirty energy price."
-function cesallocation(model::AbstractModel, xᶜ, vᵈ, vᶜ, q, taxrule)
-    if model.energy.ρ > 0
-        bounds = (energygeometry(model, zero(xᶜ), xᶜ, vᵈ, vᶜ), energygeometry(model, model.dirty.kᵈ, xᶜ, vᵈ, vᶜ))
-        return cesallocation(model, xᶜ, vᵈ, vᶜ, q, taxrule, bounds)
-    end
-    residual = @closure xᵈ -> begin
-        iszero(xᵈ) && return -model.dirty.kᵈ
-        local g = energygeometry(model, xᵈ, xᶜ, vᵈ, vᶜ)
-        local pᵈ = g.p * first(energymarginals(xᵈ, xᶜ, model.energy))
-        xᵈ - dirtyoutput(pᵈ, taxrule(pᵈ), model.dirty)
-    end
-    xᵈ = Roots.find_zero(residual, (zero(xᶜ), oftype(xᶜ, model.dirty.kᵈ)), Roots.Brent())
-    g = energygeometry(model, xᵈ, xᶜ, vᵈ, vᶜ)
-    pᵈ = g.p * first(energymarginals(xᵈ, xᶜ, model.energy))
-    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, g.x / g.n, taxrule(pᵈ); geometry=g, xᵈ)
+"Clear labour and composite-energy demand for supplied dirty and clean quantities."
+function energyallocation(model, xᵈ, xᶜ, vᵈ, vᶜ)
+    residual = Base.Fix2(energyresidual, (model, xᵈ, xᶜ, vᵈ, vᶜ))
+    z = committedroot(residual, 1.)
+    productionallocation(model, z, vᵈ, vᶜ)
 end
 
-function cesallocation(model::AbstractModel, xᶜ, vᵈ, vᶜ, q, taxrule, bounds::Tuple)
-    lower, upper = bounds
-    zlower, zupper = lower.x / lower.n, upper.x / upper.n
-    utilisation = z -> begin
-        z <= zlower && return zero(xᶜ)
-        z >= zupper && return oftype(xᶜ, model.dirty.kᵈ)
-        x = committedgeometry(model, z, vᵈ, vᶜ).x
-        base = ((x / 2)^model.energy.ρ - (1 - model.energy.α) * xᶜ^model.energy.ρ) / model.energy.α
-        clamp(max(base, zero(base))^inv(model.energy.ρ), zero(xᶜ), model.dirty.kᵈ)
-    end
-    residual = z -> begin
-        local xᵈ = utilisation(z)
-        iszero(xᵈ) && return -model.dirty.kᵈ
-        local g = committedgeometry(model, z, vᵈ, vᶜ)
-        local pᵈ = g.p * first(energymarginals(xᵈ, xᶜ, model.energy))
-        xᵈ - dirtyoutput(pᵈ, taxrule(pᵈ), model.dirty)
-    end
-    z = Roots.find_zero(residual, (zlower, zupper), Roots.Brent())
-    xᵈ = utilisation(z)
-    g = committedgeometry(model, z, vᵈ, vᶜ)
-    pᵈ = g.p * first(energymarginals(xᵈ, xᶜ, model.energy))
-    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, z, taxrule(pᵈ); geometry=g, xᵈ)
+function dirtymarketresidual(xᵈ, (model, xᶜ, vᵈ, vᶜ, taxrule))
+    production = energyallocation(model, xᵈ, xᶜ, vᵈ, vᶜ)
+    pᵈ = production.p * first(energymarginals(xᵈ, xᶜ, model.energy))
+    xᵈ - dirtyoutput(pᵈ, taxrule(pᵈ), model.dirty)
 end
 
-function committedtaxallocation(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, τ) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
-    cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> τ)
+"Clear dirty-energy supply against its sector price; taxrule gives the expected levy."
+function cesallocation(model, xᶜ, vᵈ, vᶜ, q, taxrule)
+    residual = Base.Fix2(dirtymarketresidual, (model, xᶜ, vᵈ, vᶜ, taxrule))
+    # Positive dirty output keeps the CES marginal price finite.
+    xᵈ = Roots.find_zero(residual, (1e-8, model.dirty.kᵈ), Roots.Brent())
+    production = energyallocation(model, xᵈ, xᶜ, vᵈ, vᶜ)
+    pᵈ = production.p * first(energymarginals(xᵈ, xᶜ, model.energy))
+    τ = taxrule(pᵈ)
+    h = dirtyabatement(τ, xᵈ, model.dirty)
+    a = τ == 0. ? model.dirty.η * model.dirty.kᵈ : model.dirty.η * xᵈ - h
+    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a)
 end
 
-function committedtaxallocation(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, τ, bounds::Tuple) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
-    cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> τ, bounds)
-end
+committedtaxallocation(model, xᶜ, vᵈ, vᶜ, q, τ) = cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> τ)
 
-function committedallocation(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, a) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
+function committedallocation(model, xᶜ, vᵈ, vᶜ, q, a)
     allocation = cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> permitprice(a, pᵈ, model.dirty))
-    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, allocation.z, allocation.τ; xᵈ=allocation.xᵈ, a)
+    production = productionallocation(model, allocation.z, vᵈ, vᶜ)
+    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, allocation.xᵈ, allocation.τ, a)
 end
 
-function committedallocation(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, a, bounds::Tuple) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
-    allocation = cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> permitprice(a, pᵈ, model.dirty), bounds)
-    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, allocation.z, allocation.τ; xᵈ=allocation.xᵈ, a)
+terminalallocation(ratio, (model, τ, r, c)) = terminalallocation(ratio, model, τ, r, c)
+function terminalallocation(ratio, model::AbstractModel, τ, r, c)
+    gᵈ, gᶜ = energymarginals(ratio, 1., model.energy)
+    p = r * c / gᶜ
+    xᵈ = dirtyoutput(p * gᵈ, τ, model.dirty)
+    xᶜ = xᵈ / ratio
+    vᵈ = dirtyprofit(p * gᵈ, τ, xᵈ, model.dirty) / r
+    vᶜ = c * xᶜ
+    x = energyaggregate(xᵈ, xᶜ, model.energy)
+    z = inputratio(p, x, model)
+    production = productionallocation(model, z, vᵈ, vᶜ)
+    h = dirtyabatement(τ, xᵈ, model.dirty)
+    a = τ == 0. ? model.dirty.η * model.dirty.kᵈ : model.dirty.η * xᵈ - h
+    return committedallocationat(model, xᶜ, vᵈ, vᶜ, c, production, xᵈ, τ, a)
 end
 
-"Stationary reference: pᶜ=rc, with dirty/clean input ratio as the scalar unknown."
-function committedstationary(model::AbstractModel{H, F, E}, τ) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
-    r, c = model.household.r, model.clean.c
-    allocation = @closure ratio -> begin
-        local gᵈ, gᶜ = energymarginals(ratio, one(ratio), model.energy)
-        local p = r * c / gᶜ
-        local xᵈ = dirtyoutput(p * gᵈ, τ, model.dirty)
-        local xᶜ = xᵈ / ratio
-        local vᵈ = dirtyprofit(p * gᵈ, τ, xᵈ, model.dirty) / r
-        local vᶜ = c * xᶜ
-        local x = energyaggregate(xᵈ, xᶜ, model.energy)
-        local z = inputratio(p, x, model)
-        local g = committedgeometry(model, z, vᵈ, vᶜ)
-        committedallocationat(model, xᶜ, vᵈ, vᶜ, c, z, τ; geometry=g, xᵈ)
-    end
-    residual = ratio -> begin
-        a = allocation(ratio)
-        a.x - energyaggregate(a.xᵈ, a.xᶜ, model.energy)
-    end
-    ratio = committedroot(residual, (:cesstationary, τ); upper=one(r))
-    allocation(ratio)
+function stationaryresidual(ratio, parameters)
+    allocation = terminalallocation(ratio, parameters)
+    allocation.x - energyaggregate(allocation.xᵈ, allocation.xᶜ, first(parameters).energy)
 end
 
-"Issuance FOC on each smooth branch, with explicit comparisons at bounds and credit/capacity kinks."
-function committedpolicy(model::AbstractModel{H, F, E}, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ; zguess=one(xᶜ)) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
-    xᶜ = max(xᶜ, eps(one(float(xᶜ))))
-    vᵈ, vᶜ = max(vᵈ, zero(vᵈ)), max(vᶜ, zero(vᶜ))
-    pricecostate = λq + xᶜ * λvᶜ
-    allocation = if model.energy.ρ > 0
-        bounds = (energygeometry(model, zero(xᶜ), xᶜ, vᵈ, vᶜ), energygeometry(model, model.dirty.kᵈ, xᶜ, vᵈ, vᶜ))
-        @closure a -> committedallocation(model, xᶜ, vᵈ, vᶜ, q, a, bounds)
-    else
-        @closure a -> committedallocation(model, xᶜ, vᵈ, vᶜ, q, a)
-    end
-    untaxed = allocation(model.dirty.η * model.dirty.kᵈ)
+"Stationary reference at pᶜ=rc, with dirty/clean input ratio as the scalar unknown."
+function committedstationary(model, τ)
+    parameters = (model, τ, model.household.r, model.clean.c)
+    ratio = committedroot(Base.Fix2(stationaryresidual, parameters), 1.)
+    terminalallocation(ratio, parameters)
+end
+
+function committedpolicyresidual(a, (model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ))
+    allocation = committedallocation(model, xᶜ, vᵈ, vᶜ, q, a)
+    ∂w, ∂p, ∂π = committedderivatives(model, allocation, interiorresponses(model.dirty))
+    ∂w[4] - (λq + xᶜ * λvᶜ) * ∂p[4] - λvᵈ * ∂π[4]
+end
+
+"Interior issuance first-order condition; no search over policy or market corners."
+function committedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ)
+    untaxed = committedtaxallocation(model, xᶜ, vᵈ, vᶜ, q, 0.)
     upper = model.dirty.η * untaxed.xᵈ
-    value = a -> a.payoff - pricecostate * a.pᶜ - λvᵈ * a.profit
-    slope = (a, creditbranch, dirtybranch) -> begin
-        current = allocation(a)
-        local ∂w, ∂p, ∂π = committedderivatives(model, current, pricecostate, λvᵈ; creditbranch, dirtybranch)
-        ∂w[4] - pricecostate * ∂p[4] - λvᵈ * ∂π[4]
-    end
-    candidates = [zero(upper), upper]
-    left = allocation(zero(upper))
-    leftgap = committedgeometry(model, left.z, vᵈ, vᶜ).creditgap
-    rightgap = committedgeometry(model, untaxed.z, vᵈ, vᶜ).creditgap
-    if signbit(leftgap) != signbit(rightgap)
-        gap = @closure a -> committedgeometry(model, allocation(a).z, vᵈ, vᶜ).creditgap
-        push!(candidates, Roots.find_zero(gap, (zero(upper), upper), Roots.Brent()))
-    end
-    if untaxed.xᵈ >= model.dirty.kᵈ - 64eps(one(q))
-        τtop = clamp((untaxed.pᵈ - model.dirty.γᵈ * model.dirty.kᵈ) / model.dirty.η, zero(q), model.dirty.ζ * model.dirty.η * model.dirty.kᵈ)
-        push!(candidates, model.dirty.η * model.dirty.kᵈ - τtop / model.dirty.ζ)
-    end
-    sort!(unique!(candidates))
-    breaks = copy(candidates)
-    for j in 1:length(breaks)-1
-        lower, higher = breaks[j], breaks[j + 1]
-        if lower < higher
-            midpoint = allocation((lower + higher) / 2)
-            creditbranch = committedgeometry(model, midpoint.z, vᵈ, vᶜ).creditgap > 0 ? :binding : :slack
-            dirtybranch = midpoint.xᵈ >= model.dirty.kᵈ ? :capacity : :interior
-            # Use each branch's limiting derivatives rather than the blended gradient at a kink.
-            residual = @closure a -> slope(a, creditbranch, dirtybranch)
-            leftslope, rightslope = residual(lower), residual(higher)
-            if signbit(leftslope) != signbit(rightslope)
-                push!(candidates, Roots.find_zero(residual, (lower, higher), Roots.Brent()))
-            end
-        end
-    end
-    allocations = map(allocation, candidates)
-    selected = allocations[argmax(map(value, allocations))]
-    ∂w, ∂p, ∂π = committedderivatives(model, selected, pricecostate, λvᵈ)
-    selected, ∂w, ∂p, ∂π
+    residual = Base.Fix2(committedpolicyresidual, (model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ))
+    # The numerical bracket stays inside active permit demand.
+    a = Roots.find_zero(residual, (1e-8 * upper, (1 - 1e-8) * upper), Roots.Brent())
+    allocation = committedallocation(model, xᶜ, vᵈ, vᶜ, q, a)
+    ∂w, ∂p, ∂π = committedderivatives(model, allocation, interiorresponses(model.dirty))
+    allocation, ∂w, ∂p, ∂π
 end
 
-"With h=0, a binding quota directly fixes dirty output."
-function committedunabatedallocation(model, xᶜ, vᵈ, vᶜ, q, a, untaxed::CommittedAllocation)
-    dirty = model.dirty
-    xᵈ = min(a / dirty.η, untaxed.xᵈ)
-    g = energygeometry(model, xᵈ, xᶜ, vᵈ, vᶜ)
-    pᵈ = g.p * first(energymarginals(xᵈ, xᶜ, model.energy))
-    τ = a >= dirty.η * untaxed.xᵈ ? zero(a + q) : max((pᵈ - dirty.γᵈ * xᵈ) / dirty.η, zero(a + q))
-    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, g.x / g.n, τ; geometry=g, xᵈ, a)
+function terminalpriceresidual(xᵈ, (model, xᶜ, vᵈ, q))
+    production = energyallocation(model, xᵈ, xᶜ, vᵈ, q * xᶜ)
+    production.p * last(energymarginals(xᵈ, xᶜ, model.energy)) - model.household.r * q
 end
 
-function committedallocation(model::GeneralEquilibriumModel{H, F, E, D}, xᶜ, vᵈ, vᶜ, q, a) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy, D <: UnabatedDirtyEnergy}
-    untaxed = committedtaxallocation(model, xᶜ, vᵈ, vᶜ, q, zero(a))
-    committedunabatedallocation(model, xᶜ, vᵈ, vᶜ, q, a, untaxed)
-end
+terminalvalue(allocation::CommittedAllocation, model) = allocation.payoff / model.household.r
 
-function committedallocation(model::GeneralEquilibriumModel{H, F, AdditiveEnergy, D}, xᶜ, vᵈ, vᶜ, q, a) where {H <: AbstractHousehold, F <: AbstractFirm, D <: UnabatedDirtyEnergy}
-    untaxed = committedtaxallocation(model, xᶜ, vᵈ, vᶜ, q, zero(a))
-    committedunabatedallocation(model, xᶜ, vᵈ, vᶜ, q, a, untaxed)
-end
-
-committedallocation(model::GeneralEquilibriumModel{H, F, E, D}, xᶜ, vᵈ, vᶜ, q, a, bounds::Tuple) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy, D <: UnabatedDirtyEnergy} = committedallocation(model, xᶜ, vᵈ, vᶜ, q, a)
-
-"Issuance choice without direct abatement; zero emissions may have an infinite permit price."
-function committedunabatedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ)
-    xᶜ = max(xᶜ, eps(one(float(xᶜ))))
-    vᵈ, vᶜ = max(vᵈ, zero(vᵈ)), max(vᶜ, zero(vᶜ))
-    dirty = model.dirty
-    pricecostate = λq + xᶜ * λvᶜ
-    untaxed = committedtaxallocation(model, xᶜ, vᵈ, vᶜ, q, zero(q))
-    upper = dirty.η * untaxed.xᵈ
-    allocation = a -> committedunabatedallocation(model, xᶜ, vᵈ, vᶜ, q, a, untaxed)
-    shutdown = allocation(zero(upper))
-    unregulated = allocation(dirty.η * dirty.kᵈ)
-    value = a -> a.payoff - pricecostate * a.pᶜ - λvᵈ * a.profit
-    breaks = [zero(upper), upper]
-    leftgap = committedgeometry(model, shutdown.z, vᵈ, vᶜ).creditgap
-    rightgap = committedgeometry(model, untaxed.z, vᵈ, vᶜ).creditgap
-    if signbit(leftgap) != signbit(rightgap)
-        gap = a -> committedgeometry(model, allocation(a).z, vᵈ, vᶜ).creditgap
-        push!(breaks, Roots.find_zero(gap, (zero(upper), upper), Roots.Bisection()))
-    end
-    sort!(unique!(breaks))
-    candidates = copy(breaks)
-    for j in 1:(length(breaks) - 1)
-        lower, higher = breaks[j], breaks[j + 1]
-        midpoint = allocation((lower + higher) / 2)
-        creditbranch = committedgeometry(model, midpoint.z, vᵈ, vᶜ).creditgap > 0 ? :binding : :slack
-        slope = a -> begin
-            iszero(a) && !isfinite(shutdown.payoff) && return oftype(a, Inf)
-            current = allocation(a)
-            ∂w, ∂p, ∂π = committedderivatives(model, current, pricecostate, λvᵈ; creditbranch, dirtybranch=:interior)
-            ∂w[4] - pricecostate * ∂p[4] - λvᵈ * ∂π[4]
-        end
-        if signbit(slope(lower)) != signbit(slope(higher))
-            push!(candidates, Roots.find_zero(slope, (lower, higher), Roots.Bisection()))
-        end
-    end
-    selected = unregulated
-    for a in candidates
-        current = allocation(a)
-        if value(current) > value(selected)
-            selected = iszero(current.τ) ? unregulated : current
-        end
-    end
-    ∂w, ∂p, ∂π = committedderivatives(model, selected, pricecostate, λvᵈ)
-    selected, ∂w, ∂p, ∂π
-end
-
-committedpolicy(model::GeneralEquilibriumModel{H, F, E, D}, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ; zguess=one(xᶜ)) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy, D <: UnabatedDirtyEnergy} = committedunabatedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ)
-committedpolicy(model::GeneralEquilibriumModel{H, F, AdditiveEnergy, D}, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ; zguess=one(xᶜ)) where {H <: AbstractHousehold, F <:AbstractFirm, D <: UnabatedDirtyEnergy} = committedunabatedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ)
-
-"Stationary chart, including the full-abatement boundary; differentiate both market-clearing equations."
-function committedtail(model::AbstractModel{H, F, E}, xᶜ, vᵈ, q) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
+"Stationary continuation: f=vᵈ−profit/r and g=payoff/r, differentiated in (xᶜ,vᵈ,q)."
+function committedtail(model, xᶜ, vᵈ, q)
     r = model.household.r
-    xᶜ, vᵈ, q = max(xᶜ, eps(one(float(xᶜ)))), max(vᵈ, zero(vᵈ)), max(q, eps(one(float(q))))
-    vᶜ = q * xᶜ
-    residual = @closure xᵈ -> begin
-        local g = energygeometry(model, xᵈ, xᶜ, vᵈ, vᶜ)
-        g.p * last(energymarginals(xᵈ, xᶜ, model.energy)) - r * q
-    end
-    xᵈ = committedroot(residual, (:cestail, xᶜ, vᵈ, q); upper=model.dirty.kᵈ / 2)
-    g = energygeometry(model, xᵈ, xᶜ, vᵈ, vᶜ)
+    xᵈ = committedroot(Base.Fix2(terminalpriceresidual, (model, xᶜ, vᵈ, q)), model.dirty.kᵈ / 2)
+    production = energyallocation(model, xᵈ, xᶜ, vᵈ, q * xᶜ)
     gᵈ, gᶜ = energymarginals(xᵈ, xᶜ, model.energy)
     hessian = energyhessian(xᵈ, xᶜ, model.energy)
-    τ = (g.p * gᵈ - model.dirty.γᵈ * xᵈ) / model.dirty.η
+    τ = (production.p * gᵈ - model.dirty.γᵈ * xᵈ) / model.dirty.η
     h = abatementresponse(τ, model.dirty)
-    allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, min(q, model.clean.c), g.x / g.n, τ; geometry=g, xᵈ, h, a=model.dirty.η * xᵈ - h)
-    jacobian = SA.SMatrix{2, 2}(g.xz, g.pz * gᶜ, -gᵈ, g.p * hessian[2, 1])
-    forcing = SA.SMatrix{2, 3}(gᶜ - g.xvᶜ * q, -g.pvᶜ * q * gᶜ - g.p * hessian[2, 2], -g.xv, -g.pv * gᶜ, -g.xvᶜ * xᶜ, r - g.pvᶜ * xᶜ * gᶜ)
-    responses = jacobian \ forcing
-    ∂z, ∂xᵈ = SA.SVector{3}(responses[1, :]), SA.SVector{3}(responses[2, :])
-    ∂vᶜ = SA.SVector(q, zero(q), xᶜ)
-    ∂n = g.nz * ∂z + SA.SVector(zero(q), g.nv, zero(q)) + g.nvᶜ * ∂vᶜ
-    ∂p = g.pz * ∂z + SA.SVector(zero(q), g.pv, zero(q)) + g.pvᶜ * ∂vᶜ
-    ∂pᵈ = gᵈ * ∂p + g.p * (hessian[1, 1] * ∂xᵈ + hessian[1, 2] * SA.SVector(one(q), zero(q), zero(q)))
+    allocation = committedallocationat(model, xᶜ, vᵈ, q * xᶜ, q, production, xᵈ, τ, model.dirty.η * xᵈ - h, 0., h)
+    jacobian = SA.SMatrix{2, 2}(production.xz, production.pz * gᶜ, -gᵈ, production.p * hessian[2, 1])
+    forcing = SA.SMatrix{2, 3}(gᶜ - production.xvᶜ * q, -production.pvᶜ * q * gᶜ - production.p * hessian[2, 2], -production.xv, -production.pv * gᶜ, -production.xvᶜ * xᶜ, r - production.pvᶜ * xᶜ * gᶜ)
+    derivatives = jacobian \ forcing
+    ∂z, ∂xᵈ = SA.SVector{3}(derivatives[1, :]), SA.SVector{3}(derivatives[2, :])
+    ∂vᶜ = SA.SVector(q, 0., xᶜ)
+    ∂n = production.nz * ∂z + SA.SVector(0., production.nv, 0.) + production.nvᶜ * ∂vᶜ
+    ∂p = production.pz * ∂z + SA.SVector(0., production.pv, 0.) + production.pvᶜ * ∂vᶜ
+    ∂pᵈ = gᵈ * ∂p + production.p * (hessian[1, 1] * ∂xᵈ + hessian[1, 2] * SA.SVector(1., 0., 0.))
     ∂τ = (∂pᵈ - model.dirty.γᵈ * ∂xᵈ) / model.dirty.η
     ∂h = abatementresponse(∂τ, model.dirty)
     ∂e = model.dirty.η * ∂xᵈ - ∂h
-    ∂y = g.yz * ∂z + SA.SVector(zero(q), g.yv, zero(q)) + g.yvᶜ * ∂vᶜ
-    ∂w = (1 - model.climate.γ * allocation.e) * ∂y - model.household.ν * g.n^inversefrisch(model.household) * ∂n - model.government.υ * xᵈ * ∂xᵈ - marginalabatementcost(allocation.h, model.dirty) * ∂h - model.climate.γ * g.y * ∂e - model.government.κτ * τ * ∂τ
-    ∂f = SA.SVector(zero(q), one(q), zero(q)) - (xᵈ * ∂pᵈ - allocation.e * ∂τ) / r
+    ∂y = production.yz * ∂z + SA.SVector(0., production.yv, 0.) + production.yvᶜ * ∂vᶜ
+    ∂w = (1 - model.climate.γ * allocation.e) * ∂y - model.household.ν * production.n^inversefrisch(model.household) * ∂n - model.government.υ * xᵈ * ∂xᵈ - marginalabatementcost(h, model.dirty) * ∂h - model.climate.γ * production.y * ∂e - model.government.κτ * τ * ∂τ
+    ∂f = SA.SVector(0., 1., 0.) - (xᵈ * ∂pᵈ - allocation.e * ∂τ) / r
     allocation, ∂f, ∂w / r, ∂τ, ∂e
 end

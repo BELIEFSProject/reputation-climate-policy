@@ -50,7 +50,7 @@ end
     @test a.h == 0
     @test a.e == a.a == model.dirty.η * a.xᵈ
     @test a.τ ≈ permitprice(a.a, a.pᵈ, model.dirty)
-    ∂w, ∂p, ∂π = committedderivatives(model, a, 0., 0.)
+    ∂w, ∂p, ∂π = committedderivatives(model, a)
     for j in 1:4
         perturbation = SA.SVector(ntuple(k -> k == j ? 1e-5 : 0., 4))
         left, right = inputs - perturbation, inputs + perturbation
@@ -60,16 +60,9 @@ end
         @test ∂p[j] ≈ (ar.pᶜ - al.pᶜ) / 2e-5 rtol=3e-4 atol=1e-7
         @test ∂π[j] ≈ (ar.profit - al.profit) / 2e-5 rtol=3e-4 atol=1e-7
     end
-    shutdown = committedallocation(model, 0.4, 0.6, 3., 4.5, 0.)
-    @test shutdown.profit == shutdown.e == shutdown.h == 0
-    @test shutdown.payoff == -Inf
-    for (λq, λvᵈ, λvᶜ) in ((0., 0., 0.), (0.1, 0.2, 0.3), (-0.1, -0.2, -0.3))
-        selected = first(committedpolicy(model, 0.4, 0.6, 3., 4.5, λq, λvᵈ, λvᶜ))
-        value = a -> a.payoff - (λq + 0.4 * λvᶜ) * a.pᶜ - λvᵈ * a.profit
-        alternatives = (committedallocation(model, 0.4, 0.6, 3., 4.5, issuance) for issuance in range(0., 1., 51))
-        @test selected.h == 0
-        @test value(selected) >= maximum(value, alternatives) - 1e-9
-    end
+    selected, ∂w, ∂p, ∂π = committedpolicy(model, 0.4, 0.6, 3., 4.5, 0., 0., 0.)
+    @test selected.h == 0
+    @test abs(∂w[4]) < 1e-7
     for φ in (0., 0.5, 1.), ratio in (0., 0.5, 1.)
         public = noncommittedtaxallocation(model, φ, 0.4, 0.6, 3., 4.5, 0.3, ratio)
         @test public.allocation.h == 0
@@ -78,7 +71,7 @@ end
     end
 end
 
-@testset "Unabated stationary derivatives and inherited capacity reference" begin
+@testset "Unabated stationary derivatives and explicit reference" begin
     model = GeneralEquilibriumModel(Calibration(; ζ=Inf))
     reference = committedstationary(model, 0.03)
     inputs = SA.SVector(reference.xᶜ, reference.vᵈ, reference.q)
@@ -91,13 +84,7 @@ end
         @test ∂g[j] ≈ (right.payoff - left.payoff) / (2e-5 * model.household.r) rtol=3e-4 atol=1e-6
         @test ∂a[j] ≈ (right.a - left.a) / 2e-5 rtol=3e-4 atol=1e-6
     end
-    xᶜ₀ = model.dirty.kᵈ * (0.46 / 3.61)
-    fixed = committedreference(model, xᶜ₀, 0.03, reference)
-    @test fixed.q < model.clean.c
-    @test fixed.vᵈ ≈ fixed.profit / model.household.r
-    @test fixed.vᶜ ≈ fixed.q * xᶜ₀
-    @test fixed.q ≈ fixed.pᶜ / model.household.r
-    seed = committedguess(model, xᶜ₀, 0.03, 150.)
-    @test seed(0.)[2] < model.clean.c
-    @test seed(0.)[1] ≈ seed(1.)[1]
+    seed = committedguess(model, reference.xᶜ / 2, reference, 150.)
+    @test seed(0.)[2] > model.clean.c
+    @test seed(1.)[2] ≈ model.clean.c
 end

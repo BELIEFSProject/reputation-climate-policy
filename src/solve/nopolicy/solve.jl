@@ -10,7 +10,7 @@ end
 function solvenopolicy(model::AbstractModel, xᶜ₀; horizon=10_000.0, displacement=1e-6, tolerance=1e-9)
     reference = committedstationary(model, zero(model.household.r))
     r, ξ, c = model.household.r, model.clean.ξ, model.clean.c
-    ∂w, ∂p, ∂π = committedderivatives(model, reference, zero(r), zero(r))
+    ∂w, ∂p, ∂π = committedderivatives(model, reference)
     # Positive-investment Jacobian in (xᶜ,q,vᵈ,vᶜ), including price and collateral effects.
     jacobian = [0 inv(ξ) 0 0; -∂p[1] r -∂p[2] -∂p[3]; -∂π[1] 0 r-∂π[2] -∂π[3]; -reference.pᶜ-reference.xᶜ*∂p[1] c/ξ -reference.xᶜ*∂p[2] r-reference.xᶜ*∂p[3]]
     eigensystem = LA.eigen(jacobian)

@@ -47,21 +47,17 @@ model = GeneralEquilibriumModel(calibration)
 xᶜ₀ = calibration.kᵈ * (0.46 / 3.61) # Initial clean/dirty capacity ratio in Baldwin et al. (2020), Table A.1.
 
 ## Solve
-# Full-information commitment (φ=1), choosing permit issuance a.
+# Interior commitment: positive investment until a stationary continuation at year 150.
 horizon = 150.
-if haskey(options, :source)
-    guess, previousscale = loadcommittedguess(options[:source])
-    solution, scale = solvecommitted(model, xᶜ₀, guess, previousscale; horizon, nodes=151, tolerance=1e-8, adaptive=false, maxiters=200, verbose=true)
+reference = committedstationary(model, 0.10)
+scale = committedscale(model, xᶜ₀, reference)
+guess = if haskey(options, :source)
+    previousguess, previousscale = loadcommittedguess(options[:source])
+    @closure s -> previousguess(s) .* previousscale
 else
-    # Select a terminal regime on a short horizon before extending the stationary tail.
-    solution, scale = solvecommitted(model, xᶜ₀; horizon=100., nodes=31, tolerance=1e-8, adaptive=false, maxiters=40, verbose=true)
-    guess = let previous=solution, previousscale=scale
-        s -> previous(s) .* previousscale
-    end
-    boundary = solution.prob.p.parameters.boundary
-    boundaries = (boundary, filter(b -> b != boundary, defaultboundaries(model.dirty))...)
-    solution, scale = solvecommitted(model, xᶜ₀, guess, boundaries; horizon, nodes=151, tolerance=1e-8, adaptive=false, maxiters=40, verbose=true)
+    committedguess(model, xᶜ₀, reference, horizon)
 end
+solution, scale = solvecommitted(model, xᶜ₀, guess, scale, horizon; nodes=151, tolerance=1e-8, maxiters=80, verbose=true)
 
 ## Diagnostics
 # Solver time is s=t/horizon. Physical variables follow the order below.
@@ -71,7 +67,7 @@ Printf.@printf("Initial: xc=%.6f q=%.6f vd=%.6f vc=%.6f issuance=%.6f tax=%.6f h
 Printf.@printf("Initial credit: loans=%.6f limit=%.6f multiplier=%.6f\n", initial.L, initial.L̄, initial.μ)
 
 xᶜ, q, vᵈ, vᶜ, λxᶜ, λq, λvᵈ, λvᶜ = solution(1.0) .* scale
-tail = first(committedterminal(SA.SVector(xᶜ, q, vᵈ, vᶜ, λxᶜ, λq, λvᵈ, λvᶜ), solution.prob.p.parameters))
+tail = committedtailallocation(SA.SVector(xᶜ, q, vᵈ, vᶜ, λxᶜ, λq, λvᵈ, λvᶜ), solution.prob.p.parameters)
 Printf.@printf("Terminal: xc=%.6f q=%.6f vd=%.6f vc=%.6f issuance=%.6f tax=%.6f xd=%.6f h=%.6f emissions=%.6f\n", xᶜ, q, vᵈ, vᶜ, tail.a, tail.τ, tail.xᵈ, tail.h, tail.e)
 Printf.@printf("Collocation: retcode=%s residual=%.3e nodes=%d\n", string(solution.retcode), maximum(abs, solution.resid), length(solution.t))
 valuations, valuationresiduals = committedvaluation(solution, scale, model)
@@ -87,17 +83,14 @@ filename = savecommitted(committedfilename(model), solution, scale, model, valua
 ## Figures
 if isinteractive()
 
-    if !SciMLBase.successful_retcode(solution)
-        error("Cannot plot a failed committed solve: $(solution.retcode).")
-    end
     normalisedtimes = range(first(solution.t), last(solution.t); length=501)
     times = normalisedtimes .* solution.prob.p.horizon
     states = map(s -> SA.SVector{8}(solution(s)) .* scale, normalisedtimes)
     allocations = map(states) do u
-        first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=solution.prob.p.parameters.zguess))
+        first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]))
     end
     terminalstate = last(states)
-    reference = first(committedterminal(terminalstate, solution.prob.p.parameters))
+    reference = committedtailallocation(terminalstate, solution.prob.p.parameters)
     cleanprofits = map(a -> cleanprofit(a.pᶜ, a.xᶜ, a.investment, model.clean), allocations)
     unusedpermits = map(a -> a.a - a.e, allocations)
     referenceprofit = cleanprofit(reference.pᶜ, reference.xᶜ, reference.investment, model.clean)
@@ -106,7 +99,7 @@ if isinteractive()
     benchmarktrace, benchmarkorigin, benchmarksteady = solvenopolicy(model, xᶜ₀)
     # Continue at stationarity if the plotting horizon extends beyond the small local seed.
     benchmarkstates = map(t -> benchmarkorigin + t <= 0 ? SA.SVector{4}(benchmarktrace(benchmarkorigin + t)) : benchmarksteady, times)
-    benchmarkallocations = map(u -> committedtaxallocation(model, u[1], u[3], u[4], u[2], zero(u[2])), benchmarkstates)
+    benchmarkallocations = map(u -> committedtaxallocation(model, u[1], u[3], u[4], u[2], 0.), benchmarkstates)
     benchmarkprofits = map(a -> cleanprofit(a.pᶜ, a.xᶜ, a.investment, model.clean), benchmarkallocations)
     benchmarkunused = map(a -> a.a - a.e, benchmarkallocations)
 

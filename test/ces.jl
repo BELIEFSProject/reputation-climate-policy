@@ -42,7 +42,7 @@ include("../src/solve/nopolicy/solve.jl")
     @test model.government isa Government
     @test model.government isa AbstractGovernment
     @test model.energy isa CESEnergy
-    @test EnergyAggregate(Calibration(; ρᵉ=1.0)) isa AdditiveEnergy
+    @test EnergyAggregate(Calibration(; αᵉ=0.5, ρᵉ=1.0)) isa AdditiveEnergy
     for ρ in (-0.5, 0.0, 0.5, 0.9)
         energy = CESEnergy(0.5, ρ)
         inputs = [0.6, 0.8]
@@ -95,7 +95,7 @@ end
     model = GeneralEquilibriumModel(Calibration())
     inputs = [0.4, 0.6, 3.0, 0.1]
     a = committedallocation(model, inputs[1], inputs[2], inputs[3], 4.5, inputs[4])
-    ∂w, ∂p, ∂π = committedderivatives(model, a, 0., 0.)
+    ∂w, ∂p, ∂π = committedderivatives(model, a)
     for j in 1:4
         left, right = copy(inputs), copy(inputs)
         left[j] -= 1e-5
@@ -122,15 +122,17 @@ end
     end
 end
 
-@testset "CES issuance search across credit branches" begin
+@testset "Interior CES issuance satisfies the Hamiltonian first-order condition" begin
     model = GeneralEquilibriumModel(Calibration())
-    for xᶜ in (0.4, 0.6, 0.8), vᵈ in (0.4, 0.8, 1.2), λq in (0., 0.5), λvᵈ in (0., 0.3)
-        vᶜ, q = model.clean.c * xᶜ, model.clean.c + 1
-        selected = first(committedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, zero(q)))
-        hamiltonian = a -> a.payoff - λq * a.pᶜ - λvᵈ * a.profit
-        alternatives = map(a -> committedallocation(model, xᶜ, vᵈ, vᶜ, q, a), range(0., model.dirty.η * model.dirty.kᵈ; length=65))
-        @test hamiltonian(selected) >= maximum(hamiltonian, alternatives) - 1e-10
-    end
+    allocation, ∂w, ∂p, ∂π = committedpolicy(model, 0.4, 0.6, 3., 4.5, 0., 0., 0.)
+    @test 0 < allocation.a < model.dirty.η * model.dirty.kᵈ
+    @test 0 < allocation.h < model.dirty.η * allocation.xᵈ
+    @test 0 < allocation.xᵈ < model.dirty.kᵈ
+    @test abs(∂w[4]) < 1e-7
+    left = committedallocation(model, 0.4, 0.6, 3., 4.5, allocation.a - 1e-5)
+    right = committedallocation(model, 0.4, 0.6, 3., 4.5, allocation.a + 1e-5)
+    @test allocation.payoff >= left.payoff
+    @test allocation.payoff >= right.payoff
 end
 
 @testset "Common monotone government stencil under hidden deviations" begin

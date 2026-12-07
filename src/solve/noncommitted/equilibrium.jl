@@ -1,28 +1,10 @@
-"Public allocation: average induced permit prices after applying each type's pricing rule."
-function noncommittedallocation(model::AbstractModel{H, F, AdditiveEnergy}, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, aⁿᶜ) where {H <: AbstractHousehold, F <: AbstractFirm}
-    residual = @closure z -> begin
-        local g = committedgeometry(model, z, vᵈ, vᶜ)
-        local τᶜ = permitprice(aᶜ, g.p, model.dirty)
-        local τⁿᶜ = permitprice(aⁿᶜ, g.p, model.dirty)
-        g.x - xᶜ - dirtyoutput(g.p, expectedtax(τᶜ, τⁿᶜ, φ), model.dirty)
-    end
-    z = committedroot(residual, (:beliefallocation, φ, xᶜ, vᵈ, vᶜ, aᶜ, aⁿᶜ))
-    geometry = committedgeometry(model, z, vᵈ, vᶜ)
-    τᶜ = permitprice(aᶜ, geometry.p, model.dirty)
-    τⁿᶜ = permitprice(aⁿᶜ, geometry.p, model.dirty)
-    τ = expectedtax(τᶜ, τⁿᶜ, φ)
-    # The stored issuance is expected gross issuance, which may include unused permits.
-    allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, z, τ; geometry, a=φ * aᶜ + (1 - φ) * aⁿᶜ)
-    σφ = beliefdiffusion(φ, τᶜ, τⁿᶜ, model.signal)
-    bφ = beliefdrift(τⁿᶜ, τ, σφ, model.signal)
-    NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, bφ)...)
-end
-
-function noncommittedallocation(model::AbstractModel{H, F, E}, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, aⁿᶜ) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
+"Public allocation: average the induced permit prices before clearing dirty supply."
+function noncommittedallocation(model, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, aⁿᶜ)
     taxrule = pᵈ -> expectedtax(permitprice(aᶜ, pᵈ, model.dirty), permitprice(aⁿᶜ, pᵈ, model.dirty), φ)
     public = cesallocation(model, xᶜ, vᵈ, vᶜ, q, taxrule)
     τᶜ, τⁿᶜ = permitprice(aᶜ, public.pᵈ, model.dirty), permitprice(aⁿᶜ, public.pᵈ, model.dirty)
-    allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, public.z, public.τ; xᵈ=public.xᵈ, a=φ * aᶜ + (1 - φ) * aⁿᶜ)
+    production = productionallocation(model, public.z, vᵈ, vᶜ)
+    allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, public.xᵈ, public.τ, φ * aᶜ + (1 - φ) * aⁿᶜ)
     σφ = beliefdiffusion(φ, τᶜ, τⁿᶜ, model.signal)
     NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, beliefdrift(τⁿᶜ, allocation.τ, σφ, model.signal))...)
 end
@@ -70,33 +52,15 @@ function noncommittedallocations!(allocations, allocation::F, model, grid, value
 end
 
 "Public equilibrium for a conjectured levy ratio τⁿᶜ/τᶜ; the announcement fixes issuance."
-function noncommittedtaxallocation(model::AbstractModel{H, F, AdditiveEnergy}, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, ratio) where {H <: AbstractHousehold, F <: AbstractFirm}
-    residual = @closure z -> begin
-        local g = committedgeometry(model, z, vᵈ, vᶜ)
-        local τᶜ = permitprice(aᶜ, g.p, model.dirty)
-        g.x - xᶜ - dirtyoutput(g.p, expectedtax(τᶜ, ratio * τᶜ, φ), model.dirty)
-    end
-    z = committedroot(residual, (:belieflevy, φ, xᶜ, vᵈ, vᶜ, ratio); upper=one(q + ratio + φ))
-    g = committedgeometry(model, z, vᵈ, vᶜ)
-    τᶜ = permitprice(aᶜ, g.p, model.dirty)
-    τⁿᶜ = ratio * τᶜ
-    τ = expectedtax(τᶜ, τⁿᶜ, φ)
-    # Invert the permit-price rule, rather than identifying realised issuance with public emissions.
-    xᵈ = dirtyoutput(g.p, τⁿᶜ, model.dirty)
-    aⁿᶜ = iszero(τᶜ) || isone(ratio) ? aᶜ : iszero(τⁿᶜ) ? model.dirty.η * model.dirty.kᵈ : model.dirty.η * xᵈ - dirtyabatement(τⁿᶜ, xᵈ, model.dirty)
-    allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, z, τ; geometry=g, a=φ * aᶜ + (1 - φ) * aⁿᶜ)
-    σφ = beliefdiffusion(φ, τᶜ, τⁿᶜ, model.signal)
-    bφ = beliefdrift(τⁿᶜ, τ, σφ, model.signal)
-    NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, bφ)...)
-end
-
-function noncommittedtaxallocation(model::AbstractModel{H, F, E}, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, ratio) where {H <: AbstractHousehold, F <: AbstractFirm, E <: CESEnergy}
-    public = cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> expectedtax(permitprice(aᶜ, pᵈ, model.dirty), ratio * permitprice(aᶜ, pᵈ, model.dirty), φ))
+function noncommittedtaxallocation(model, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, ratio)
+    taxrule = pᵈ -> expectedtax(permitprice(aᶜ, pᵈ, model.dirty), ratio * permitprice(aᶜ, pᵈ, model.dirty), φ)
+    public = cesallocation(model, xᶜ, vᵈ, vᶜ, q, taxrule)
     τᶜ = permitprice(aᶜ, public.pᵈ, model.dirty)
     τⁿᶜ = ratio * τᶜ
     xᵈ = dirtyoutput(public.pᵈ, τⁿᶜ, model.dirty)
-    aⁿᶜ = iszero(τᶜ) || isone(ratio) ? aᶜ : iszero(τⁿᶜ) ? model.dirty.η * model.dirty.kᵈ : model.dirty.η * xᵈ - dirtyabatement(τⁿᶜ, xᵈ, model.dirty)
-    allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, public.z, public.τ; xᵈ=public.xᵈ, a=φ * aᶜ + (1 - φ) * aⁿᶜ)
+    aⁿᶜ = τᶜ == 0. || ratio == 1. ? aᶜ : τⁿᶜ == 0. ? model.dirty.η * model.dirty.kᵈ : model.dirty.η * xᵈ - dirtyabatement(τⁿᶜ, xᵈ, model.dirty)
+    production = productionallocation(model, public.z, vᵈ, vᶜ)
+    allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, public.xᵈ, public.τ, φ * aᶜ + (1 - φ) * aⁿᶜ)
     σφ = beliefdiffusion(φ, τᶜ, τⁿᶜ, model.signal)
     NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, beliefdrift(τⁿᶜ, allocation.τ, σφ, model.signal))...)
 end

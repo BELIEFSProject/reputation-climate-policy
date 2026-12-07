@@ -5,7 +5,9 @@ julia --project=. scripts/solve/committed.jl
 julia --project=. --threads=auto scripts/solve/noncommitted.jl
 ```
 
-and to generate the figures
+The committed script solves the interior state–costate BVP with four initial and four terminal conditions. The terminal continuation has zero investment, stationary private valuations and government value equal to its stationary payoff divided by the discount rate. The four terminal equations impose `q=c`, stationary dirty equity, `vᶜ=q*xᶜ`, and matching of terminal-value derivatives along the stationary family. Policy is obtained from its interior first-order condition. This assumes positive investment before the terminal date, interior dirty utilisation and interior abatement; policy corners are outside this solver. The reference allocation and supplied path guess are explicit in the script. The levy `0.10` only constructs the initial reference; it does not fix the solved policy.
+
+To generate the figures, run
 
 ```bash
 julia --project=. --threads=auto scripts/simulations/government.jl

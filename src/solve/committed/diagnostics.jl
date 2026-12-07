@@ -6,28 +6,28 @@ function committedjacobian(solution)
     jacobian
 end
 
-"Independent private cash-flow integrals and government payoff, including the stationary tail."
+function committedcashflows(s, (solution, scale, model))
+    horizon, r = solution.prob.p.horizon, model.household.r
+    u = SA.SVector{8}(solution(s)) .* scale
+    allocation = first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]))
+    horizon * exp(-r * horizon * s) * SA.SVector(allocation.pᶜ, allocation.profit, cleanprofit(allocation.pᶜ, u[1], allocation.investment, model.clean), allocation.payoff)
+end
+
+"Private cash-flow valuations and government welfare, including the stationary terminal value."
 function committedvaluation(solution, scale, model; tolerance=1e-7, maxevals=10_000)
-    horizon = solution.prob.p.horizon
-    r = model.household.r
-    integrand = @closure s -> begin
-        local u = SA.SVector{8}(solution(s)) .* scale
-        local a = first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]; zguess=solution.prob.p.parameters.zguess))
-        horizon * exp(-r * horizon * s) * SA.SVector(a.pᶜ, a.profit, cleanprofit(a.pᶜ, u[1], a.investment, model.clean), a.payoff)
-    end
-    integral = zero(SA.SVector{4, eltype(scale)})
+    horizon, r = solution.prob.p.horizon, model.household.r
+    integrand = Base.Fix2(committedcashflows, (solution, scale, model))
+    integral = SA.SVector(0., 0., 0., 0.)
     for j in 1:(length(solution.t) - 1)
         value, quadratureerror = QuadGK.quadgk(integrand, solution.t[j], solution.t[j + 1]; atol=tolerance, rtol=tolerance, maxevals)
-        if quadratureerror > max(tolerance, tolerance * LA.norm(value))
-            error("Cash-flow quadrature did not meet tolerance on interval $(j); refine the path or increase maxevals. Estimated error=$(quadratureerror).")
-        end
+        quadratureerror <= max(tolerance, tolerance * LA.norm(value)) || error("Cash-flow quadrature failed on interval $(j): error=$(quadratureerror).")
         integral += value
     end
-    terminal = SA.SVector{8}(solution(1)) .* scale
-    tail = first(committedterminal(terminal, solution.prob.p.parameters))
-    values = integral + exp(-r * horizon) * SA.SVector(tail.pᶜ, tail.profit, tail.pᶜ * tail.xᶜ, tail.payoff) / r
-    initial = SA.SVector{8}(solution(0)) .* scale
+    terminal = SA.SVector{8}(solution(1.)) .* scale
+    tail = committedtailallocation(terminal, solution.prob.p.parameters)
+    continuation = SA.SVector(tail.pᶜ / r, tail.profit / r, tail.pᶜ * tail.xᶜ / r, terminalvalue(tail, model))
+    values = integral + exp(-r * horizon) * continuation
+    initial = SA.SVector{8}(solution(0.)) .* scale
     residuals = (SA.SVector(values[1], values[2], values[3]) - SA.SVector(initial[2], initial[3], initial[4])) ./ SA.SVector(scale[2], scale[3], scale[4])
-
     values, residuals
 end
