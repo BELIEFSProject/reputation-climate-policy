@@ -25,7 +25,7 @@ function loadmodel(filename)
         energy = haskey(file, "parameters/energy/α") ? loadprimitive(file, "energy", CESEnergy) : AdditiveEnergy()
         dirty = loadprimitive(file, "dirty", haskey(file, "parameters/dirty/ζ") ? DirtyEnergy : UnabatedDirtyEnergy)
         clean = loadprimitive(file, "clean", CleanEnergy)
-        climate = loadprimitive(file, "climate", Climate)
+        climate = loadprimitive(file, "climate", haskey(file, "parameters/climate/β") ? CumulativeClimate : Climate)
         bank = loadprimitive(file, "bank", Bank)
         signal = loadprimitive(file, "signal", Signal)
         government = loadprimitive(file, "government", iszero(file["parameters/government/κτ"]) ? CostlessGovernment : Government)
@@ -72,14 +72,24 @@ function savecommitted(filename, solution, scale, model, valuations, valuationre
     end
 end
 
+function savecommitted(filename, solution, scale, model, valuations, valuationresiduals, history::AbstractVector)
+    savecommitted(filename, solution, scale, model) do file
+        file["diagnostics/valuations"] = collect(valuations)
+        file["diagnostics/valuationresiduals"] = collect(valuationresiduals)
+        for name in fieldnames(eltype(history))
+            file["diagnostics/continuation/$(name)"] = map(stage -> getfield(stage, name), history)
+        end
+    end
+end
+
 "Save physical paths and model primitives without serialising solver closures."
 function savecommitted(diagnostics::F, filename, solution, scale, model) where F
     if ispath(filename)
         error("Refusing to overwrite saved results: $(filename).")
     end
     mkpath(dirname(filename))
-    states = map(u -> SA.SVector{8}(u) .* scale, solution.u)
-    allocations = map(u -> first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8])), states)
+    states = map(u -> SA.SVector{length(scale)}(u) .* scale, solution.u)
+    allocations = map(u -> first(committedpolicy(model, u)), states)
     parameters = solution.prob.p.parameters
     tail = committedtailallocation(last(states), parameters)
     JLD2.jldopen(filename, "w") do file
@@ -91,21 +101,18 @@ function savecommitted(diagnostics::F, filename, solution, scale, model) where F
         file["problem/issuancebound"] = model.dirty.η * model.dirty.kᵈ
         file["problem/φ₀"] = 1.
         file["problem/horizon"] = solution.prob.p.horizon
-        file["problem/tail"] = "Interior stationary continuation; terminal value equals government payoff divided by r"
-        file["problem/boundary"] = "Interior stationary allocation at q=c"
         file["problem/tailissuance"] = tail.a
         file["solution/time"] = solution.t .* solution.prob.p.horizon
         file["solution/normalisedtime"] = solution.t
         file["solution/states"] = reduce(hcat, states)
         file["solution/scale"] = collect(scale)
-        file["solution/order"] = ["xᶜ", "q", "vᵈ", "vᶜ", "λxᶜ", "λq", "λvᵈ", "λvᶜ"]
         file["diagnostics/retcode"] = string(solution.retcode)
         file["diagnostics/residual"] = maximum(abs, solution.resid)
         file["diagnostics/terminalresidual"] = collect(terminalboundary(last(states), parameters))
         for name in fieldnames(typeof(tail))
             file["solution/tail/$(name)"] = getfield(tail, name)
         end
-        file["solution/tail/value"] = terminalvalue(tail, model)
+        savecommittedtail!(file, last(states), parameters)
         diagnostics(file)
         for name in fieldnames(eltype(allocations))
             file["solution/allocation/$(name)"] = map(a -> getfield(a, name), allocations)
@@ -130,12 +137,13 @@ function loadcommittedguess(filename)
         elseif !(objective in ("Welfare maximisation", "Government payoff maximisation"))
             error("Unknown objective convention in saved results: $(objective).")
         end
-        file["solution/normalisedtime"], states, SA.SVector{8}(file["solution/scale"])
+        scaling = file["solution/scale"]
+        file["solution/normalisedtime"], states, SA.SVector{length(scaling)}(scaling)
     end
     guess = @closure s -> begin
         j = clamp(searchsortedlast(time, s), 1, length(time) - 1)
         weight = (s - time[j]) / (time[j + 1] - time[j])
-        ((1 - weight) * SA.SVector{8}(view(states, :, j)) + weight * SA.SVector{8}(view(states, :, j + 1))) ./ scale
+        ((1 - weight) * SA.SVector{length(scale)}(view(states, :, j)) + weight * SA.SVector{length(scale)}(view(states, :, j + 1))) ./ scale
     end
     guess, scale
 end

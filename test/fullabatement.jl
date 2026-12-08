@@ -1,5 +1,6 @@
 using Test
 import Roots
+import Optim
 import StaticArrays as SA
 import SciMLBase
 import ADTypes

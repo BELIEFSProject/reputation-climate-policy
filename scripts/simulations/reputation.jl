@@ -7,6 +7,7 @@ import Statistics
 import ArgParse
 import SHA
 import Roots
+import Optim
 import StaticArrays as SA
 import FastInterpolations as FI
 import DifferentialEquations as DE
@@ -63,7 +64,7 @@ parameters = MarkovParameters(model, grid, aᶜ, q, vᵈ, vᶜ, ratio, Val(:nonc
 priors = (0.1, 0.5, 0.9)
 x₀ = model.dirty.kᵈ * (0.46 / 3.61) # Initial capacity ratio in Baldwin et al. (2020).
 initialstates = [MarkovState(log(φ / (1 - φ)), x₀, 0., 0., 0.) for φ in priors]
-horizon = 150.
+horizon = last(t)
 times = 0.:horizon
 trajectories = get(options, :trajectories, 100)
 seed = get(options, :seed, UInt64(11148705))

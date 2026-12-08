@@ -1,5 +1,7 @@
 using Test
 import Roots
+import Optim
+import QuadGK
 import StaticArrays as SA
 import LinearAlgebra as LA
 import ADTypes
@@ -48,7 +50,8 @@ end
     inputs = SA.SVector(0.4, 0.6, 3., 0.3)
     a = committedallocation(model, inputs[1], inputs[2], inputs[3], 4.5, inputs[4])
     @test a.h == 0
-    @test a.e == a.a == model.dirty.η * a.xᵈ
+    @test a.e ≈ a.a atol=1e-12
+    @test a.e == model.dirty.η * a.xᵈ
     @test a.τ ≈ permitprice(a.a, a.pᵈ, model.dirty)
     ∂w, ∂p, ∂π = committedderivatives(model, a)
     for j in 1:4
@@ -60,6 +63,10 @@ end
         @test ∂p[j] ≈ (ar.pᶜ - al.pᶜ) / 2e-5 rtol=3e-4 atol=1e-7
         @test ∂π[j] ≈ (ar.profit - al.profit) / 2e-5 rtol=3e-4 atol=1e-7
     end
+    shutdown = committedallocation(model, 0.4, 0.6, 3., 4.5, 0.)
+    @test (shutdown.xᵈ, shutdown.h, shutdown.e, shutdown.profit) == (0., 0., 0., 0.)
+    @test isfinite(shutdown.welfare)
+    @test shutdown.payoff == -Inf
     selected, ∂w, ∂p, ∂π = committedpolicy(model, 0.4, 0.6, 3., 4.5, 0., 0., 0.)
     @test selected.h == 0
     @test abs(∂w[4]) < 1e-7
@@ -85,6 +92,6 @@ end
         @test ∂a[j] ≈ (right.a - left.a) / 2e-5 rtol=3e-4 atol=1e-6
     end
     seed = committedguess(model, reference.xᶜ / 2, reference, 150.)
-    @test seed(0.)[2] > model.clean.c
-    @test seed(1.)[2] ≈ model.clean.c
+    @test seed(1.)[1] >= seed(0.)[1]
+    @test seed(1.)[2] <= model.clean.c
 end

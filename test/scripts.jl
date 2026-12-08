@@ -4,6 +4,7 @@ import Dates
 import SHA
 import JLD2
 import Roots
+import Optim
 import StaticArrays as SA
 import FastInterpolations as FI
 import DifferentialEquations as DE
@@ -34,6 +35,17 @@ include("../src/utils/saving.jl")
     original = Calibration()
     defaults = Calibration(parseparameterarguments(String[]))
     @test all(name -> getfield(original, name) == getfield(defaults, name), fieldnames(Calibration))
+    illustrative = Calibration(parseparameterarguments(["--calibration", "illustrative"]))
+    @test (illustrative.ρ, illustrative.αᵉ, illustrative.ρᵉ, illustrative.ζ, illustrative.cˣ) == (-0.5, 0.5, 0.5, 1., 4.)
+    @test modelhash(GeneralEquilibriumModel(illustrative)) != modelhash(GeneralEquilibriumModel(original))
+    overridden = Calibration(parseparameterarguments(["--calibration", "illustrative", "--abatement-cost", "2", "--dirty-cost", "0.4", "--dirty-ownership", "0.01", "--preferred-tax", "50"]))
+    @test overridden.ζ == 2.
+    @test overridden.γᵈ == overridden.υ == 0.4
+    @test overridden.θ == overridden.θᶜ == 0.01
+    @test overridden.τ̄ ≈ 0.05
+    @test overridden.ρ == illustrative.ρ
+    matched = Calibration(; calibrations[:illustrative]...)
+    @test modelhash(GeneralEquilibriumModel(illustrative)) == modelhash(GeneralEquilibriumModel(matched))
     options = parseparameterarguments(["--abatement-cost", "2", "--dirty-cost", "0.4", "--dirty-ownership", "0.01", "--source", "example.jld2"])
     calibration = Calibration(options)
     model = GeneralEquilibriumModel(calibration)
@@ -51,7 +63,7 @@ end
 
 @testset "Saved model formulations" begin
     mktempdir() do directory
-        for calibration in (Calibration(), Calibration(; ζ=Inf), Calibration(; ϕ=2., ρᵉ=1., κτ=0., ζ=2.), Calibration{Float32}())
+        for calibration in (Calibration(), Calibration(:illustrative), Calibration(; ζ=Inf), Calibration(; ϕ=2., ρᵉ=1., κτ=0., ζ=2.), Calibration{Float32}())
             model = GeneralEquilibriumModel(calibration)
             filename = joinpath(directory, "model.jld2")
             JLD2.jldopen(filename, "w") do file

@@ -5,6 +5,7 @@ import JLD2
 import ArgParse
 import SHA
 import Roots
+import Optim
 import StaticArrays as SA
 import SparseArrays
 import LinearAlgebra as LA

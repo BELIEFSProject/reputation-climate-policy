@@ -5,6 +5,7 @@ import Dates
 import ArgParse
 import SHA
 import Roots
+import Optim
 import Printf
 import StaticArrays as SA
 import SparseArrays
@@ -60,7 +61,7 @@ model = loadmodel(source)
 dates, announcements, a∞ = JLD2.jldopen(source, "r") do file
     file["solution/time"], file["solution/allocation/a"], file["problem/tailissuance"]
 end
-horizon = 150.
+horizon = last(dates)
 announcements[end] = a∞
 aᶜ = FI.linear_interp(dates, announcements)
 @info "Loaded committed announcement" source horizon parameterhash=modelhash(model)
@@ -69,7 +70,7 @@ aᶜ = FI.linear_interp(dates, announcements)
 m = range(-8., 8., 51)
 xᶜ = range(0.05, 3., 50)
 grid = LogitGrid(m, xᶜ)
-t = range(0., horizon, 101)
+t = range(0., horizon; length=ceil(Int, horizon / 1.5) + 1)
 tolerance = 1e-7
 initialtaxratio = 0.5
 

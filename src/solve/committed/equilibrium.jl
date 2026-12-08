@@ -76,14 +76,16 @@ function productionallocation(model, z, vᵈ, vᶜ)
     ProductionAllocation(promote(z, n, p, z * n, output, nz, nv, pz, pv, xz, xv, yz, yv, nvᶜ, pvᶜ, xvᶜ, yvᶜ)...)
 end
 
-function committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a)
-    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, cleaninvestment(q, model.clean), dirtyabatement(τ, xᵈ, model.dirty))
-end
+committedallocationat(model::FlowModel, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a) = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, 0.)
 
-function committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a, investment, h)
+committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a, sᶜ) = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, cleaninvestment(q, model.clean), dirtyabatement(τ, xᵈ, model.dirty), sᶜ)
+
+committedallocationat(model::FlowModel, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a, investment, h) = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, investment, h, 0.)
+
+function committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a, investment, h, sᶜ)
     @unpack household, firm, bank, dirty, clean = model
     @unpack z, n, p, x, y = production
-    welfare = w(n, xᵈ, h, investment, xᶜ, y, household, dirty, clean, model.government, model.climate.γ)
+    welfare = w(n, xᵈ, h, investment, xᶜ, y, household, dirty, clean, model.government, model.climate, sᶜ)
     pᵈ, pᶜ = p .* energymarginals(xᵈ, xᶜ, model.energy)
     profit = dirtyprofit(pᵈ, τ, xᵈ, h, dirty)
     payoff = governmentpayoff(welfare, τ, model.government)
@@ -94,13 +96,23 @@ function committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production::Productio
 end
 
 "Payoff, clean price and dirty profit derivatives with respect to (xᶜ,vᵈ,vᶜ,a)."
-function committedderivatives(model, allocation)
-    active = allocation.τ > 0. || allocation.a <= allocation.e
-    capacity = allocation.xᵈ >= model.dirty.kᵈ
-    committedderivatives(model, allocation, dirtyresponses(model.dirty, active, capacity))
+function committedderivatives(model::FlowModel, allocation)
+    ∂w, ∂p, ∂π, ∂e = committedderivatives(model, allocation, 0.)
+    ∂w, ∂p, ∂π
 end
 
-function committedderivatives(model, allocation, responses::Tuple)
+function committedderivatives(model, allocation, sᶜ::Real)
+    active = allocation.τ > 0. || allocation.a <= allocation.e
+    capacity = allocation.xᵈ >= model.dirty.kᵈ
+    committedderivatives(model, allocation, dirtyresponses(model.dirty, active, capacity), sᶜ)
+end
+
+function committedderivatives(model::FlowModel, allocation, responses::Tuple)
+    ∂w, ∂p, ∂π, ∂e = committedderivatives(model, allocation, responses, 0.)
+    ∂w, ∂p, ∂π
+end
+
+function committedderivatives(model, allocation, responses::Tuple, sᶜ)
     @unpack household, dirty = model
     production = productionallocation(model, allocation.z, allocation.vᵈ, allocation.vᶜ)
     χ, issuancesupply, τp, τa = responses
@@ -118,7 +130,8 @@ function committedderivatives(model, allocation, responses::Tuple)
     ∂h = abatementresponse(∂τ, dirty)
     ∂e = dirty.η * ∂xᵈ - ∂h
     ∂y = production.yz * ∂z + SA.SVector(0., production.yv, production.yvᶜ, 0.)
-    ∂w = (1 - model.climate.γ * allocation.e) * ∂y - household.ν * allocation.n^inversefrisch(household) * ∂n - model.government.υ * allocation.xᵈ * ∂xᵈ - marginalabatementcost(allocation.h, dirty) * ∂h - model.climate.γ * allocation.y * ∂e - model.government.κτ * allocation.τ * ∂τ
+    damage, ∂ed, ∂sd = damages(allocation.e, sᶜ, model.climate)
+    ∂w = (1 - damage) * ∂y - household.ν * allocation.n^inversefrisch(household) * ∂n - model.government.υ * allocation.xᵈ * ∂xᵈ - marginalabatementcost(allocation.h, dirty) * ∂h - ∂ed * allocation.y * ∂e - model.government.κτ * allocation.τ * ∂τ
     ∂π = allocation.xᵈ * ∂pᵈ - allocation.e * ∂τ
-    ∂w, ∂pᶜ, ∂π
+    ∂w, ∂pᶜ, ∂π, ∂e
 end

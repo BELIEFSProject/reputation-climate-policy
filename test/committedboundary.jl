@@ -3,6 +3,7 @@ import Dates
 import JLD2
 import SHA
 import Roots
+import Optim
 import StaticArrays as SA
 import SciMLBase
 import ADTypes
@@ -30,7 +31,7 @@ include("../src/solve/committed/solve.jl")
 include("../src/solve/committed/diagnostics.jl")
 include("../src/utils/saving.jl")
 
-@testset "Interior stationary terminal value and tangent condition" begin
+@testset "Stationary terminal value and investment complementarity" begin
     model = GeneralEquilibriumModel(Calibration())
     reference = committedstationary(model, 0.1)
     allocation, ∂f, ∂g = committedtail(model, reference.xᶜ, reference.vᵈ, reference.q)
@@ -40,7 +41,7 @@ include("../src/utils/saving.jl")
     @test allocation.vᶜ ≈ allocation.q * allocation.xᶜ
     gradient = ∂g + 0.2 * ∂f
     λvᶜ = 0.3
-    endpoint = SA.SVector(allocation.xᶜ, allocation.q, allocation.vᵈ, allocation.vᶜ, gradient[1] - allocation.q * λvᶜ, 0.7, gradient[2], λvᶜ)
+    endpoint = SA.SVector(allocation.xᶜ, allocation.q, allocation.vᵈ, allocation.vᶜ, gradient[1] - allocation.q * λvᶜ, gradient[3] - allocation.xᶜ * λvᶜ - 0.1, gradient[2], λvᶜ)
     parameters = CommittedParameters(model, allocation.xᶜ)
     @test length(terminalboundary(endpoint, parameters)) == 4
     @test maximum(abs, terminalboundary(endpoint, parameters)) < 1e-8
@@ -48,7 +49,9 @@ include("../src/utils/saving.jl")
     @test abs(last(terminalboundary(wrong, parameters))) > 1e-4
     scale = committedscale(model, allocation.xᶜ, reference)
     scaled = ScaledCommittedParameters(parameters, 150., scale)
-    @test terminalboundary(endpoint ./ scale, scaled) ≈ terminalboundary(endpoint, parameters) ./ SA.SVector(scale[2], scale[3], scale[4], scale[5]) atol=1e-12
+    @test maximum(abs, terminalboundary(endpoint ./ scale, scaled)) < 1e-8
+    wrong = Base.setindex(endpoint, endpoint[6] + 0.2, 6)
+    @test abs(first(terminalboundary(wrong, parameters))) > 1e-4
     initial = SA.SVector(allocation.xᶜ, 4.5, 0.6, 3., 1., 0., 0., 0.)
     @test maximum(abs, initialboundary(initial ./ scale, scaled)) < 1e-12
 
@@ -59,5 +62,46 @@ include("../src/utils/saving.jl")
     @test derivative ≈ matched rtol=1e-4 atol=1e-6
     guess = committedguess(model, allocation.xᶜ / 2, reference, 150.)
     @test maximum(abs, initialboundary(guess(0.), CommittedParameters(model, allocation.xᶜ / 2))) < 1e-12
-    @test maximum(abs, terminalboundary(guess(1.), parameters)) < 1e-8
+    @test guess(1.)[2] <= model.clean.c
+    @test guess(1.)[4] ≈ guess(1.)[2] * guess(1.)[1]
+    for s in (0.2, 0.7)
+        investment = (guess(s + 1e-5)[1] - guess(s - 1e-5)[1]) / (2e-5 * 150.)
+        @test investment ≈ cleaninvestment(guess(s)[2], model.clean) atol=1e-10
+    end
+end
+
+@testset "Stationary excess capacity has q<c and zero terminal multiplier" begin
+    model = GeneralEquilibriumModel(Calibration())
+    inputs = (model, 0.1, model.household.r, model.clean.c - 0.5)
+    ratio = committedroot(Base.Fix2(stationaryresidual, inputs), 1.)
+    reference = terminalallocation(ratio, inputs)
+    allocation, ∂f, ∂g = committedtail(model, reference.xᶜ, reference.vᵈ, reference.q)
+    gradient = ∂g + 0.2 * ∂f
+    λvᶜ = 0.3
+    endpoint = SA.SVector(allocation.xᶜ, allocation.q, allocation.vᵈ, allocation.vᶜ, gradient[1] - allocation.q * λvᶜ, gradient[3] - allocation.xᶜ * λvᶜ, gradient[2], λvᶜ)
+    parameters = CommittedParameters(model, allocation.xᶜ)
+    @test allocation.q < model.clean.c
+    @test allocation.investment == 0.
+    @test maximum(abs, terminalboundary(endpoint, parameters)) < 1e-8
+    for perturbation in (-0.1, 0.1)
+        wrong = Base.setindex(endpoint, endpoint[6] + perturbation, 6)
+        @test abs(first(terminalboundary(wrong, parameters))) > 1e-4
+    end
+end
+
+@testset "Stationary policy bounds retain the multiplier signs" begin
+    model = GeneralEquilibriumModel(Calibration())
+    fulltax = committedroot(τ -> τ - model.dirty.ζ * model.dirty.η * committedstationary(model, τ).xᵈ, 0.1)
+    for τ in (0., fulltax)
+        reference = committedstationary(model, τ)
+        allocation, ∂f, ∂g, ∂τ, ∂a = committedtail(model, reference.xᶜ, reference.vᵈ, reference.q)
+        normal = τ == 0. ? ∂τ : ∂a
+        @test τ == 0. ? abs(allocation.τ) < 1e-8 : abs(allocation.a) < 1e-8
+        for multiplier in (-0.3, 0.3)
+            gradient = ∂g + 0.2 * ∂f + multiplier * normal - SA.SVector(0., 0., 0.1)
+            endpoint = SA.SVector(allocation.xᶜ, allocation.q, allocation.vᵈ, allocation.vᶜ, gradient[1], gradient[3], gradient[2], 0.)
+            residual = terminalboundary(endpoint, CommittedParameters(model, allocation.xᶜ))
+            @test multiplier > 0. ? maximum(abs, residual) < 1e-8 : abs(last(residual)) > 1e-4
+        end
+    end
 end

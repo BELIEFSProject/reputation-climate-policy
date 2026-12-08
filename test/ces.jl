@@ -1,5 +1,6 @@
 using Test
 import Roots
+import Optim
 import StaticArrays as SA
 import LinearAlgebra as LA
 import SparseArrays
@@ -122,7 +123,7 @@ end
     end
 end
 
-@testset "Interior CES issuance satisfies the Hamiltonian first-order condition" begin
+@testset "Brent Hamiltonian maximisation includes both policy bounds" begin
     model = GeneralEquilibriumModel(Calibration())
     allocation, ∂w, ∂p, ∂π = committedpolicy(model, 0.4, 0.6, 3., 4.5, 0., 0., 0.)
     @test 0 < allocation.a < model.dirty.η * model.dirty.kᵈ
@@ -133,6 +134,34 @@ end
     right = committedallocation(model, 0.4, 0.6, 3., 4.5, allocation.a + 1e-5)
     @test allocation.payoff >= left.payoff
     @test allocation.payoff >= right.payoff
+    # These are the two Newton trials that previously had no bracketed policy FOC.
+    trials = (
+        SA.SVector(0.08835144763640235, 3.8467631268679883, 1.531522168419275, 0.4822148802209367, 10.875518573535855, -0.1389999674927709, -0.9056609125848878, -1.7829785008587138),
+        SA.SVector(0.06635745947517466, 4.061656042881987, 1.5031751722904083, 0.40742096259374033, 12.4421174578485, -0.032427890118706816, -1.1211961021033763, -2.0584272379619937)
+    )
+    for u in trials
+        selected, ∂w, ∂p, ∂π = committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8])
+        @test selected.τ == 0.
+        @test selected.a == model.dirty.η * model.dirty.kᵈ
+        value = committedhamiltonian(selected, u[6], u[7], u[8])
+        for issuance in range(0., selected.e, 17)
+            alternative = committedallocation(model, u[1], u[3], u[4], u[2], issuance)
+            @test value >= committedhamiltonian(alternative, u[6], u[7], u[8]) - 1e-10
+        end
+        for j in (1, 3, 4)
+            direction = SA.SVector{8}(ntuple(k -> k == j ? 1e-5 : 0., 8))
+            left, right = u - direction, u + direction
+            al = first(committedpolicy(model, left[1], left[3], left[4], left[2], left[6], left[7], left[8]))
+            ar = first(committedpolicy(model, right[1], right[3], right[4], right[2], right[6], right[7], right[8]))
+            numerical = (committedhamiltonian(ar, u[6], u[7], u[8]) - committedhamiltonian(al, u[6], u[7], u[8])) / 2e-5
+            k = j == 1 ? 1 : j - 1
+            analytical = ∂w[k] - (u[6] + u[1] * u[8]) * ∂p[k] - u[7] * ∂π[k] - (j == 1 ? u[8] * selected.pᶜ : 0.)
+            @test analytical ≈ numerical rtol=2e-4 atol=1e-7
+        end
+    end
+    abated = first(committedpolicy(model, 0.4, 0.6, 3., 4.5, -10., 0., 0.))
+    @test abated.a == 0.
+    @test abs(abated.e) < 1e-10
 end
 
 @testset "Common monotone government stencil under hidden deviations" begin

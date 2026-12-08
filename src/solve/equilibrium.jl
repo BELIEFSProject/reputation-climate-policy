@@ -75,3 +75,8 @@ function w(n, xd, h, investment, xc, y, household::AbstractHousehold, dirty::Abs
     νcost = v(n, household)
     y * (1 - γ * (dirty.η * xd - h)) - νcost - government.υ * xd^2 / 2 - clean.c * investment - clean.ξ * investment^2 / 2 - abatementcost(h, dirty)
 end
+
+function w(n, xd, h, investment, xc, y, household::AbstractHousehold, dirty::AbstractDirtyEnergy, clean::CleanEnergy, government::AbstractGovernment, climate::AbstractClimate, sᶜ)
+    damage = first(damages(dirty.η * xd - h, sᶜ, climate))
+    y * (1 - damage) - v(n, household) - government.υ * xd^2 / 2 - clean.c * investment - clean.ξ * investment^2 / 2 - abatementcost(h, dirty)
+end

@@ -3,6 +3,7 @@ import SHA
 import Dates
 import JLD2
 import Roots
+import Optim
 import StaticArrays as SA
 import SparseArrays
 import LinearAlgebra as LA

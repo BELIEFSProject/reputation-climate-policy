@@ -88,14 +88,6 @@ abatementresponse(x, de::UnabatedDirtyEnergy) = zero(x)
 taxgap(τ, de::DirtyEnergy) = τ / de.ζ
 taxgap(τ, de::UnabatedDirtyEnergy) = τ * de.η^2 / de.γᵈ
 
-"Dirty supply and permit-price derivatives when utilisation and abatement are interior."
-function interiorresponses(de::DirtyEnergy)
-    denominator = de.γᵈ + de.ζ * de.η^2
-    1. / denominator, de.ζ * de.η / denominator, de.ζ * de.η / denominator, -de.ζ * de.γᵈ / denominator
-end
-
-interiorresponses(de::UnabatedDirtyEnergy) = (0., 1. / de.η, 1. / de.η, -de.γᵈ / de.η^2)
-
 function dirtyresponses(de::DirtyEnergy, active, capacity)
     χ = capacity ? zero(de.γᵈ) : inv(de.γᵈ + (active ? de.ζ * de.η^2 : zero(de.γᵈ)))
     d = active && !capacity ? de.ζ * de.η * χ : zero(χ)

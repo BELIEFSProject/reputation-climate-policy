@@ -1,5 +1,5 @@
 function parameterargumentsettings()
-    settings = ArgParse.ArgParseSettings(description="Calibration overrides; omitted parameters use Calibration defaults.")
+    settings = ArgParse.ArgParseSettings(description="Select a calibration and override individual parameters.")
     aliases = Dict(
         :taxfactor => ["--taxfactor"],
         :ν => ["--nu", "--ν"],
@@ -13,6 +13,9 @@ function parameterargumentsettings()
         :ϵ => ["--epsilon", "--eps", "--ϵ", "--ε"],
         :σ => ["--sigma", "--σ"],
         :γ => ["--gamma", "--γ"],
+        :γᵀ => ["--temperature-damage", "--γᵀ"],
+        :β => ["--carbon-response", "--β"],
+        :sᶜ₀ => ["--initial-carbon", "--sᶜ₀"],
         :κτ => ["--implementation-cost", "--κτ"],
         :τ̄ => ["--tax-target", "--τ̄"],
         :κᵇ => ["--behavioural-curvature", "--kappa-b", "--κᵇ"],
@@ -34,6 +37,10 @@ function parameterargumentsettings()
         ArgParse.add_arg_table!(settings, aliases[field], Dict(:arg_type => Float64, :dest_name => string(field), :help => "Override $(field) in model units."))
     end
     ArgParse.@add_arg_table! settings begin
+        "--calibration"
+            arg_type = String
+            default = "baldwin"
+            help = "Calibration preset: baldwin or illustrative; individual parameter overrides take precedence."
         "--preferred-tax"
             arg_type = Float64
             dest_name = "preferredtax"
@@ -59,13 +66,14 @@ function parseparameterarguments(args)
     filter!(pair -> last(pair) !== nothing, parsed)
 end
 
-"Apply only supplied overrides, retaining the dependent defaults in Calibration."
+"Apply supplied overrides to the selected preset, retaining dependent defaults in Calibration."
 function Calibration(parsed::AbstractDict)
     overrides = Dict(field => parsed[field] for field in fieldnames(Calibration) if haskey(parsed, field))
-    calibration = Calibration(; overrides...)
+    name = Symbol(get(parsed, :calibration, "baldwin"))
+    calibration = Calibration(name; overrides...)
     if haskey(parsed, :preferredtax)
         overrides[:τ̄] = parsed[:preferredtax] * calibration.taxfactor
-        return Calibration(; overrides...)
+        return Calibration(name; overrides...)
     end
     calibration
 end

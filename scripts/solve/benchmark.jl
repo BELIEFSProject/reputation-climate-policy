@@ -9,11 +9,8 @@ import StaticArrays as SA
 import CairoMakie
 import LaTeXStrings: @L_str
 
-import ADTypes
 import SciMLBase
-import BoundaryValueDiffEq as BVD
 import OrdinaryDiffEq as ODE
-import NonlinearSolve
 import ForwardDiff
 import LinearAlgebra as LA
 
@@ -43,7 +40,7 @@ household = Household(calibration)
 firm = CESFirm(calibration)
 dirty = DirtyEnergy(calibration)
 clean = CleanEnergy(calibration)
-climate = Climate(calibration)
+climate = Climate(0.)
 bank = Bank(calibration)
 signal = Signal(calibration)
 government = Government(calibration)
@@ -51,40 +48,14 @@ government = Government(calibration)
 model = GeneralEquilibriumModel(household, firm, AdditiveEnergy(), dirty, clean, climate, bank, signal, government)
 xᶜ₀ = calibration.kᵈ * (0.46 / 3.61) # Initial capacity ratio in Baldwin et al. (2020).
 
-## Equilibrium
-p̄ = household.r * clean.c
-
-z̄ = ((((1 + household.r * bank.δᴸ) * p̄ / (firm.A * firm.α))^(firm.ρ / (1 - firm.ρ)) - firm.α) / (1 - firm.α))^(-1 / firm.ρ)
-
-n̄ = ((1 - firm.α) * p̄ / (firm.α * household.ν)) * z̄^(1 - firm.ρ)
-
-x̄ = z̄ * n̄
-x̄ᵈ = p̄ / dirty.γᵈ
-x̄ᶜ = x̄ - x̄ᵈ
-q̄ = p̄ / household.r
-
-## Simulation
-ū = SA.SVector(x̄ᶜ, q̄)
-# Differentiate static clearing and take the positive-investment side at q=c.
-∂zp = ForwardDiff.derivative(z -> energyprice(z, unconstrainedlabour(z, household, firm, household.r, bank.δᴸ), household, firm), z̄)
-∂zr = ForwardDiff.derivative(Base.Fix2(noclimateresidual, (x̄ᶜ, model)), z̄)
-J = SA.SMatrix{2, 2}(
-    0.,             -∂zp / ∂zr, 
-    1 / clean.ξ,    household.r
-)
-λ, V = LA.eigen(J)
-v₋ = SA.SVector{2}(V[:, argmin(λ)])
-v₋ = v₋[1] > 0 ? -v₋ : v₋
-initialstate = ū + 1e-2v₋
-
-## ODE Problem
-problem = ODE.ODEProblem(dynamics, ū, (0., 1.), model)
-
-solution = ODE.solve(problem; u0=initialstate, tspan=(0., -10_000.), callback=noclimatecallback())
+## Solve
+solution, origin, ū = solvenoclimate(model, xᶜ₀)
+initialstate = solution(origin)
+Printf.@printf("No-climate benchmark: initial xc=%.8f q=%.8f; terminal xc=%.8f q=%.8f; stationary residual=%.3e\n", initialstate[1], initialstate[2], ū[1], ū[2], maximum(abs, dynamics(ū, model, 0.)))
 
 ## Figures
-times = range(minimum(solution.t), maximum(solution.t); length=501)
-allocations = map(t -> noclimateallocation(solution(t), model), times)
+times = range(0., max(-origin, 150.); length=501)
+allocations = map(t -> noclimateallocation(origin + t <= 0. ? solution(origin + t) : ū, model), times)
 reference = noclimateallocation(ū, model)
 # Quantities and numeraire values are normalised; flows are annual.
 labels = (L"q\;[\mathrm{value}/\mathrm{capacity}]", L"x_c\;[\mathrm{capacity}]", L"x\;[\mathrm{energy}/\mathrm{year}]", L"p\;[\mathrm{value}/\mathrm{energy}]", L"z\;[\mathrm{energy}/\mathrm{labour}]", L"n\;[\mathrm{labour}/\mathrm{year}]", L"\omega\;[\mathrm{value}/\mathrm{labour}]", L"y\;[\mathrm{value}/\mathrm{year}]", L"x_d\;[\mathrm{energy}/\mathrm{year}]", L"\dot{x}_c\;[\mathrm{capacity}/\mathrm{year}]", L"e\;[\mathrm{emissions}/\mathrm{year}]", L"L\;[\mathrm{value}]", L"\pi_d\;[\mathrm{value}/\mathrm{year}]", L"\pi_c\;[\mathrm{value}/\mathrm{year}]", L"w\;[\mathrm{value}/\mathrm{year}]")
@@ -92,7 +63,7 @@ colour, referencecolour = "#0072B2", "#666666"
 
 CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=15, linewidth=2)
 benchmarkfigure = CairoMakie.Figure(size=(1440, 1120))
-CairoMakie.Label(benchmarkfigure[0, 1:4], "No climate damages: backward trace"; fontsize=21)
+CairoMakie.Label(benchmarkfigure[0, 1:4], "No climate damages: stable transition"; fontsize=21)
 for (j, name) in enumerate(fieldnames(eltype(allocations)))
     row, column = fld(j - 1, 4) + 1, mod(j - 1, 4) + 1
     axis = CairoMakie.Axis(benchmarkfigure[row, column]; xlabel="Calendar time (years)", ylabel=labels[j])

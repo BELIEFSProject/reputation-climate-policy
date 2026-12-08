@@ -4,6 +4,7 @@ import SHA
 import Dates
 import JLD2
 import Roots
+import Optim
 import StaticArrays as SA
 import SciMLBase
 import ADTypes
@@ -120,6 +121,35 @@ end
     @test presentvalues ≈ SA.SVector(initial[2], initial[3], initial[4]) rtol=1e-7
 end
 
+@testset "No-policy inherited excess capacity" begin
+    model = GeneralEquilibriumModel(Calibration(; cˣ=4.))
+    reference = committedstationary(model, 0.)
+    for xᶜ₀ in (reference.xᶜ, reference.xᶜ * 1.5, model.dirty.kᵈ * 0.46 / 3.61)
+        path, origin, steady = solvenopolicy(model, xᶜ₀)
+        @test origin == 0.
+        @test path(0.) == path(100.) == steady
+        @test steady[1] == xᶜ₀
+        @test steady[2] <= model.clean.c + 1e-8
+        @test maximum(abs, dynamics(steady, model, 0.)) < 1e-8
+        allocation = committedtaxallocation(model, steady[1], steady[3], steady[4], steady[2], 0.)
+        @test steady[3] ≈ allocation.profit / model.household.r
+        @test steady[4] ≈ steady[2] * steady[1]
+    end
+end
+
+@testset "No-policy investment in the preliminary calibration" begin
+    model = GeneralEquilibriumModel(Calibration())
+    xᶜ₀ = model.dirty.kᵈ * 0.46 / 3.61
+    path, origin, steady = solvenopolicy(model, xᶜ₀)
+    initial = SA.SVector{4}(path(origin))
+    @test SciMLBase.successful_retcode(path)
+    @test initial[1] ≈ xᶜ₀ atol=1e-9
+    @test initial[2] > model.clean.c
+    @test steady[1] > initial[1]
+    @test path(origin + 25.)[1] > initial[1]
+    @test_throws ErrorException solvenopolicy(model, xᶜ₀; horizon=0.01)
+end
+
 @testset "Interior canonical equations and clean investment value" begin
     model = GeneralEquilibriumModel(Calibration())
     parameters = CommittedParameters(model, 0.4)
@@ -144,6 +174,22 @@ end
     du = zeros(8)
     dynamics!(du, collect(u ./ scale), scaled, 0.)
     @test du ≈ 80 .* rhs ./ scale
+end
+
+@testset "Zero investment below the installation threshold" begin
+    model = GeneralEquilibriumModel(Calibration())
+    parameters = CommittedParameters(model, 0.4)
+    u = SA.SVector(0.4, model.clean.c - 0.5, 0.6, 3., 1., 0.2, 0.1, 0.1125)
+    rhs = dynamics(u, parameters, 0.)
+    allocation = first(committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8]))
+    @test allocation.investment == rhs[1] == rhs[6] == 0.
+    @test rhs[4] ≈ model.household.r * u[4] - allocation.pᶜ * u[1]
+    λ = SA.SVector{4}(u[5:8])
+    for j in 1:4
+        direction = SA.SVector{8}(ntuple(k -> k == j ? 1e-5 : 0., 8))
+        derivative = (committedhamiltonian(u + direction, λ, parameters) - committedhamiltonian(u - direction, λ, parameters)) / 2e-5
+        @test rhs[j + 4] ≈ model.household.r * λ[j] - derivative rtol=1e-3 atol=1e-6
+    end
 end
 
 @testset "Saved objective conventions" begin

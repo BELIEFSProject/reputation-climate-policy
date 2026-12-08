@@ -4,6 +4,7 @@ using Revise
 import ArgParse
 import SHA
 import Roots
+import Optim
 import Printf
 import StaticArrays as SA
 import SparseArrays

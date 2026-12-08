@@ -5,6 +5,7 @@ import Dates
 import ArgParse
 import SHA
 import Roots
+import Optim
 import Printf
 import StaticArrays as SA
 import JLD2
@@ -47,17 +48,23 @@ model = GeneralEquilibriumModel(calibration)
 xᶜ₀ = calibration.kᵈ * (0.46 / 3.61) # Initial clean/dirty capacity ratio in Baldwin et al. (2020), Table A.1.
 
 ## Solve
-# Interior commitment: positive investment until a stationary continuation at year 150.
-horizon = 150.
-reference = committedstationary(model, 0.10)
+horizon = 10.
+step = 5.
+τguess = 0.1
+nodes = 21
+
+reference = committedstationary(model, τguess)
 scale = committedscale(model, xᶜ₀, reference)
+
 guess = if haskey(options, :source)
     previousguess, previousscale = loadcommittedguess(options[:source])
-    @closure s -> previousguess(s) .* previousscale
+    previoushorizon = JLD2.jldopen(file -> file["problem/horizon"], options[:source], "r")
+    @closure s -> previousguess(min(s * horizon / previoushorizon, 1.)) .* previousscale
 else
     committedguess(model, xᶜ₀, reference, horizon)
 end
-solution, scale = solvecommitted(model, xᶜ₀, guess, scale, horizon; nodes=151, tolerance=1e-8, maxiters=80, verbose=true)
+
+solution, scale, history = solvecommitted(model, xᶜ₀, guess, scale, horizon, step; nodes, tolerance=1e-8, maxiters=40, horizontolerance=1e-4, horizonlimit=600., verbose=true)
 
 ## Diagnostics
 # Solver time is s=t/horizon. Physical variables follow the order below.
@@ -70,6 +77,10 @@ xᶜ, q, vᵈ, vᶜ, λxᶜ, λq, λvᵈ, λvᶜ = solution(1.0) .* scale
 tail = committedtailallocation(SA.SVector(xᶜ, q, vᵈ, vᶜ, λxᶜ, λq, λvᵈ, λvᶜ), solution.prob.p.parameters)
 Printf.@printf("Terminal: xc=%.6f q=%.6f vd=%.6f vc=%.6f issuance=%.6f tax=%.6f xd=%.6f h=%.6f emissions=%.6f\n", xᶜ, q, vᵈ, vᶜ, tail.a, tail.τ, tail.xᵈ, tail.h, tail.e)
 Printf.@printf("Collocation: retcode=%s residual=%.3e nodes=%d\n", string(solution.retcode), maximum(abs, solution.resid), length(solution.t))
+Printf.@printf("Horizon: %.1f years; path change=%.3e tail drift=%.3e\n", solution.prob.p.horizon, last(history).change, last(history).drift)
+feasibility = committedfeasibility(solution, scale, model)
+Printf.@printf("Economic feasibility: maximum violation=%.3e\n", feasibility)
+feasibility <= 1e-7 || error("Committed candidate violates capacity irreversibility or stationary continuation feasibility: $(feasibility).")
 valuations, valuationresiduals = committedvaluation(solution, scale, model)
 Printf.@printf("Valuations: q=%.3e vd=%.3e vc=%.3e government payoff=%.8f\n", valuationresiduals[1], valuationresiduals[2], valuationresiduals[3], valuations[4])
 if maximum(abs, valuationresiduals) > 1e-3
@@ -77,7 +88,7 @@ if maximum(abs, valuationresiduals) > 1e-3
 end
 
 ## Save
-filename = savecommitted(committedfilename(model), solution, scale, model, valuations, valuationresiduals)
+filename = savecommitted(committedfilename(model), solution, scale, model, valuations, valuationresiduals, history)
 @info "Saved committed solution" filename
 
 ## Figures
@@ -98,7 +109,7 @@ if isinteractive()
     # Align the zero-policy path at the same inherited capacity and evaluate the same welfare flow.
     benchmarktrace, benchmarkorigin, benchmarksteady = solvenopolicy(model, xᶜ₀)
     # Continue at stationarity if the plotting horizon extends beyond the small local seed.
-    benchmarkstates = map(t -> benchmarkorigin + t <= 0 ? SA.SVector{4}(benchmarktrace(benchmarkorigin + t)) : benchmarksteady, times)
+    benchmarkstates = map(t -> benchmarkorigin + t ≤ 0 ? SA.SVector{4}(benchmarktrace(benchmarkorigin + t)) : benchmarksteady, times)
     benchmarkallocations = map(u -> committedtaxallocation(model, u[1], u[3], u[4], u[2], 0.), benchmarkstates)
     benchmarkprofits = map(a -> cleanprofit(a.pᶜ, a.xᶜ, a.investment, model.clean), benchmarkallocations)
     benchmarkunused = map(a -> a.a - a.e, benchmarkallocations)
