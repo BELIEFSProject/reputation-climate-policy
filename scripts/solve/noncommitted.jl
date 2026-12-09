@@ -1,24 +1,15 @@
 using Revise
 
 ## Setup
-import Dates
 import ArgParse
 import SHA
-import Roots
-import Optim
-import Printf
-import StaticArrays as SA
-import SparseArrays
-import LinearAlgebra as LA
 import JLD2
+import Roots
+import StaticArrays as SA
 import FastInterpolations as FI
-import CairoMakie
-import LaTeXStrings: @L_str
 
-import ADTypes
-import SciMLBase
-import NonlinearSolve
-import FiniteDiff
+import LinearAlgebra as LA
+import SparseArrays
 
 import FastClosures: @closure
 import UnPack: @unpack
@@ -35,85 +26,58 @@ includet("../../src/solve/equilibrium.jl")
 includet("../../src/solve/model.jl")
 includet("../../src/solve/committed/equilibrium.jl")
 includet("../../src/solve/committed/ces.jl")
+includet("../../src/solve/committed/dynamics.jl")
+includet("../../src/solve/committed/carbon.jl")
+includet("../../src/solve/committed/netzero.jl")
 includet("../../src/solve/noncommitted/types.jl")
 includet("../../src/solve/noncommitted/equilibrium.jl")
 includet("../../src/solve/noncommitted/operator.jl")
-includet("../../src/solve/noncommitted/solve.jl")
-includet("../../src/solve/noncommitted/policy.jl")
-includet("../../src/solve/noncommitted/stationary.jl")
-includet("../../src/solve/noncommitted/transition.jl")
+includet("../../src/solve/noncommitted/carbon.jl")
 includet("../../src/utils/saving.jl")
 includet("../../src/utils/arguments.jl")
 
+## Announcement
 options = parseparameterarguments(ARGS)
-calibration = Calibration(options)
-model = GeneralEquilibriumModel(calibration)
-
-## Committed announcement
-# The full-information Ramsey path supplies a given announcement; it is not reoptimised under type uncertainty.
 source = get(options, :source) do
-    committedfilename(model)
+    calibration = Calibration(options)
+    model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
+    xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
+    deadlinefilename("committed", model, xᶜ₀, scriptdatebounds(options))
 end
-if !isfile(source)
-    error("Committed solution not found: $(source). Run scripts/solve/committed.jl with the same calibration and confirm that it saves successfully, or supply an existing file with --source.")
-end
+isfile(source) || error("Committed announcement not found: $(source). Run scripts/solve/committed.jl with the same calibration and deadline.")
 model = loadmodel(source)
-model isa FlowModel || error("This solver uses flow damages. A cumulative-carbon announcement requires the carbon state in the noncommitted grid.")
-dates, announcements, a∞ = JLD2.jldopen(source, "r") do file
-    file["solution/time"], file["solution/allocation/a"], file["problem/tailissuance"]
+model isa CumulativeModel || error("The announcement must come from the cumulative-carbon committed solver.")
+years, xᶜ₀, dates, issuance = JLD2.jldopen(source, "r") do file
+    years = (file["problem/startyear"], file["problem/deadline"])
+    years, file["problem/xᶜ₀"], file["solution/before/time"], file["solution/before/a"]
 end
-horizon = last(dates)
-announcement = FI.linear_interp(dates, announcements)
-aᶜ = @closure t -> t < horizon ? announcement(t) : a∞
-@info "Loaded committed announcement" source horizon parameterhash=modelhash(model)
+filename = deadlinefilename("noncommitted", model, xᶜ₀, years)
+ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
+tail = loadnetzero(deadlinefilename("netzero", model, xᶜ₀, years))
+announcement = FI.linear_interp(dates, issuance)
 
-## Numerical inputs
-m = range(-8., 8., 51)
-xᶜ = range(0.05, 3., 50)
-grid = LogitGrid(m, xᶜ)
-t = range(0., horizon; length=ceil(Int, horizon / 1.5) + 1)
-tolerance = 1e-7
-initialtaxratio = 0.5
+## Grid
+T = last(dates)
+sᶜ₀ = model.climate.sᶜ₀
+reference = committedstationary(model, 0., sᶜ₀)
+xmax = 1.15 * max(xᶜ₀, reference.xᶜ, tail.steady[1])
+m = range(-8., 8.; length=17)
+xᶜ = range(xᶜ₀, xmax; length=21)
+sᶜ = range(sᶜ₀, sᶜ₀ + 10 * model.dirty.η * model.dirty.kᵈ; length=13)
+grid = CarbonGrid(m, xᶜ, sᶜ)
+t = range(0., T; length=ceil(Int, T / 2) + 1)
 
 ## Solve
-# Continue with the stationary Markov equilibrium after the Ramsey schedule switches to a∞.
-terminal = solvestationarynoncommitted(model, a∞, grid, initialtaxratio; tolerance)
-solution = solvenoncommitted(model, aᶜ, grid, t, terminal; tolerance)
-candidate = noncommittedevaluation(solution, 1)
+@info "Solving the non-committed response" source deadline=last(years) grid=size(grid) dates=length(t) threads=Threads.nthreads()
+solution = solvenoncommitted(model, announcement, grid, t, tail)
 
 ## Diagnostics
-marketgap = maximum(a -> abs(a.allocation.x - energyaggregate(a.allocation.xᵈ, a.allocation.xᶜ, model.energy)), candidate.allocations)
-creditgap = maximum(a -> max(a.allocation.L - a.allocation.L̄, zero(a.allocation.L)), candidate.allocations)
-optiongap = maximum(max.(candidate.q .* reshape(grid.xᶜ, 1, :) .- candidate.vᶜ, zero(eltype(candidate.u))))
-boundarygap = maximum(abs, solution.values[1:length(m):end, 1:4, :] .- solution.values[1:length(m):end, 1:4, end])
-Printf.@printf("Calendar horizon %.1f years; time steps %d; stationary tail issuance %.8f\n", horizon, length(t) - 1, a∞)
-Printf.@printf("Maximum scaled equations: q=%.3e vd=%.3e vc=%.3e government=%.3e policy=%.3e\n", vec(maximum(solution.residuals; dims=2))...)
-Printf.@printf("Maximum hidden gain %.3e; upper-boundary investment %.3e; known-type lower-tail variation %.3e\n", maximum(solution.gain), maximum(solution.upperinvestment), boundarygap)
-Printf.@printf("Market residual=%.3e credit violation=%.3e\n", marketgap, creditgap)
-Printf.@printf("Installation option-value bound violation=%.3e\n", optiongap)
+i = argmin(abs.(m))
+q, b, u, ratio = view(solution.values, i, :, 1)
+initial = noncommittedtaxallocation(model, belief(grid, i), xᶜ₀, q, b, sᶜ₀, solution.aᶜ[1], ratio)
+@info "Non-committed initial allocation" φ=belief(grid, i) q b u τᶜ=initial.τᶜ τⁿᶜ=initial.τⁿᶜ emissions=initial.allocation.e
+@info "Non-committed equilibrium checks" residual=maximum(solution.residuals) gain=maximum(solution.gain) upperinvestment=maximum(solution.upperinvestment)
 
 ## Save
-filename = savenoncommitted(noncommittedfilename(model), solution) do file
-    file["problem/source"] = abspath(source)
-end
-@info "Saved time-dependent non-committed equilibrium" filename
-
-## Figures
-if isinteractive()
-    dates = (1, length(t) ÷ 4 + 1, length(t))
-    fields = (5, 1, 4)
-    titles = ("Non-committed levy / committed levy", "Clean marginal value", "Government payoff")
-    units = (L"\tau^{nc}/\tau^c", L"q\;[\mathrm{value}/\mathrm{capacity}]", L"u^{nc}\;[\mathrm{value}]")
-    CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=16)
-    noncommittedfigure = CairoMakie.Figure(size=(1200, 1200))
-    CairoMakie.Label(noncommittedfigure[0, 1:6], "Time-dependent non-committed equilibrium"; fontsize=21)
-    for (row, k) in enumerate(dates), (column, field) in enumerate(fields)
-        values = reshape(view(solution.values, :, field, k), size(grid))
-        limits = field == 5 ? (0., 1.) : extrema(view(solution.values, :, field, :))
-        axis = CairoMakie.Axis(noncommittedfigure[row, 2column - 1]; xlabel=L"m=\log(\phi/(1-\phi))", ylabel=L"x_c\;[\mathrm{capacity}]", title="$(titles[column]); t=$(round(t[k]; digits=1)) years")
-        panel = CairoMakie.heatmap!(axis, m, xᶜ, values; colorrange=limits, colormap=:viridis)
-        CairoMakie.Colorbar(noncommittedfigure[row, 2column], panel; label=units[column])
-    end
-    CairoMakie.Label(noncommittedfigure[4, 1:6], "Given Ramsey announcement, followed by its constant-issuance tail. Quantities and values are normalised."; fontsize=14)
-    noncommittedfigure
-end
+savecarbonnoncommitted(filename, solution, source, years, dates, issuance)
+@info "Saved cumulative-carbon non-committed equilibrium" filename

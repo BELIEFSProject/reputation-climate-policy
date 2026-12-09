@@ -86,8 +86,3 @@ function solvefulldeparture(model::AbstractModel, aᶜ, grid::AbstractNonCommitt
     policy = fill(model.dirty.η * model.dirty.kᵈ, size(grid))
     evaluatenoncommitted(model, aᶜ, policy, grid; kwargs...)
 end
-
-function solvefulldeparture(model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, guess::NonCommittedEvaluation; kwargs...)
-    policy = fill(model.dirty.η * model.dirty.kᵈ, size(grid))
-    evaluatenoncommitted(model, aᶜ, policy, grid, guess; kwargs...)
-end

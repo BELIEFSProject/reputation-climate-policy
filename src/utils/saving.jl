@@ -21,6 +21,9 @@ end
 
 simulationfilename(name, model) = normpath(joinpath(@__DIR__, "..", "..", "data", "simulations", name * "-" * modelhash(model) * ".jld2"))
 
+simulationfilename(name, model::FlowModel, source) = simulationfilename(name, model)
+simulationfilename(name, model::CumulativeModel, source) = joinpath(dirname(simulationfilename(name, model)), name * "-" * first(splitext(basename(source))) * ".jld2")
+
 loadprimitive(file, name, type) = type((file["parameters/$(name)/$(field)"] for field in fieldnames(type))...)
 
 "Read the saved primitives, selecting the household, energy and government formulations at construction."
@@ -130,8 +133,15 @@ function savecommitted(diagnostics::F, filename, solution, scale, model) where F
     filename
 end
 
-const deadlineyears = (2023, 2060)
-const comparisonhorizon = 150.
+const startyear = 2023
+const defaultdeadlineyear = 2190
+const comparisonhorizon = 200.
+
+function scriptdatebounds(options)
+    deadline = get(options, :deadlineyear, defaultdeadlineyear)
+    deadline > startyear || throw(ArgumentError("The deadline year must be greater than $(startyear)."))
+    startyear, deadline
+end
 
 function deadlinefilename(name, model, xᶜ₀, years)
     identity = modelhash(model) * "/" * repr(xᶜ₀) * "/" * repr(years)
@@ -211,6 +221,39 @@ function loadcollateralguess(filename, model::CumulativeModel, horizon)
 end
 
 noncommittedfilename(model) = normpath(joinpath(@__DIR__, "..", "..", "data", "noncommitted", "noncommitted-" * modelhash(model) * ".jld2"))
+
+function savecarbonnoncommitted(filename, solution, source, years, dates, issuance)
+    ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
+    model, grid = solution.model, solution.grid
+    mkpath(dirname(filename))
+    JLD2.jldopen(filename, "w") do file
+        file["problem/source"] = source
+        file["problem/parameterhash"] = modelhash(model)
+        file["problem/startyear"], file["problem/deadline"] = years
+        file["problem/xᶜ₀"] = first(grid.xᶜ)
+        file["problem/sᶜ₀"] = model.climate.sᶜ₀
+        file["problem/beliefcoordinate"] = beliefname(grid)
+        file["problem/tail"] = "Common zero issuance with endogenous clean investment"
+        file["problem/timemethod"] = "Backward implicit Euler on a moving carbon grid"
+        file["solution/time"] = collect(solution.t)
+        file["solution/coordinate"] = collect(grid.m)
+        file["solution/φ"] = allocationbelief.(Ref(grid), eachindex(grid.m))
+        file["solution/xᶜ"] = collect(grid.xᶜ)
+        file["solution/sᶜ"] = reduce(hcat, map(t -> first(carboncoordinates(model, grid, t)), solution.t))
+        file["solution/announcement"] = solution.aᶜ
+        file["solution/announcementtime"] = dates
+        file["solution/announcementleft"] = issuance
+        file["solution/values"] = solution.values
+        file["solution/order"] = ["q", "b", "u", "τⁿᶜ/τᶜ"]
+        file["solution/scale"] = collect(solution.scale)
+        file["diagnostics/residuals"] = solution.residuals
+        file["diagnostics/hiddengain"] = solution.gain
+        file["diagnostics/upperinvestment"] = solution.upperinvestment
+        file["diagnostics/iterations"] = solution.iterations
+        saveprimitives!(file, model)
+    end
+    filename
+end
 
 "Save the time-dependent equilibrium and its stationary continuation without solver closures."
 savenoncommitted(filename, solution) = savenoncommitted(file -> nothing, filename, solution)

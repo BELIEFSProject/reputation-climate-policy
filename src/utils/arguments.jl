@@ -58,6 +58,10 @@ function parameterargumentsettings()
         "--seed"
             arg_type = UInt64
             help = "Simulation random seed."
+        "--deadline-year"
+            arg_type = Int
+            dest_name = "deadlineyear"
+            help = "Upper bound of the solved time interval in calendar years; defaults to 2190."
     end
     settings
 end

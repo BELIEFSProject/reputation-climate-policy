@@ -35,7 +35,8 @@ options = parseparameterarguments(ARGS)
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
 xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
-filename = deadlinefilename("netzero", model, xᶜ₀, deadlineyears)
+years = scriptdatebounds(options)
+filename = deadlinefilename("netzero", model, xᶜ₀, years)
 ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
 
 ## Solve
@@ -46,7 +47,7 @@ steady, capacities, values, slopes = solvenetzero(model, xᶜ₀, displacement)
 mkpath(dirname(filename))
 JLD2.jldopen(filename, "w") do file
     file["problem/parameterhash"] = modelhash(model)
-    file["problem/deadline"] = last(deadlineyears)
+    file["problem/deadline"] = last(years)
     file["problem/xᶜ₀"] = xᶜ₀
     file["solution/steady"] = collect(steady)
     file["solution/xᶜ"] = capacities

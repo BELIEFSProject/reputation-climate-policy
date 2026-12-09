@@ -9,6 +9,7 @@ import FastGaussQuadrature
 import FastInterpolations as FI
 import StaticArrays as SA
 import LinearAlgebra as LA
+import SparseArrays
 import ADTypes
 import SciMLBase
 import BoundaryValueDiffEq as BVD
@@ -34,6 +35,10 @@ include("../src/solve/committed/carbon.jl")
 include("../src/solve/committed/netzero.jl")
 include("../src/solve/committed/solve.jl")
 include("../src/solve/committed/diagnostics.jl")
+include("../src/solve/noncommitted/types.jl")
+include("../src/solve/noncommitted/equilibrium.jl")
+include("../src/solve/noncommitted/operator.jl")
+include("../src/solve/noncommitted/carbon.jl")
 include("../src/utils/threading.jl")
 include("../src/utils/arguments.jl")
 include("../src/utils/saving.jl")
@@ -114,6 +119,36 @@ end
     @test abs(∂V * a.investment - (model.household.r * V - a.payoff)) < 1e-6
     @test terminalinvestmentgap(q, model.clean.c, tail) == 0.
     @test committedterminalvaluations(u, parameters) ≈ SA.SVector(q, b, V)
+
+    @testset "Non-committed carbon transition" begin
+        m = range(-6., 6.; length=7)
+        capacity = range(xᶜ₀, 1.15 * steady[1]; length=7)
+        stock = range(sᶜ, sᶜ + 10.; length=5)
+        grid = CarbonGrid(m, capacity, stock)
+        times = 0.:1.:4.
+        solution = solvenoncommitted(model, Base.Returns(0.4), grid, times, tail; verbose=false)
+        @test maximum(solution.residuals) <= 1e-7
+        @test maximum(solution.gain) < 1e-12
+        @test maximum(solution.upperinvestment) == 0.
+        @test solution.aᶜ[end] == 0.
+        @test all(==(1.), view(solution.values, :, 4, length(times)))
+        carbon, velocity = carboncoordinates(model, grid, last(times))
+        @test first(carbon) == sᶜ
+        @test last(velocity) ≈ model.dirty.η * model.dirty.kᵈ
+        @test last(carbon) ≈ last(stock) + last(times) * last(velocity)
+        indices = LinearIndices(size(grid))
+        terminal = first(netzeroterminal(model, tail, first(capacity), first(carbon)))
+        @test solution.values[indices[1, 1, 1], 1:3, end] ≈ terminal
+        @test solution.values[indices[end, 1, 1], 1:3, end] ≈ terminal
+        @test solution.values[indices[4, 1, 1], 1, 1] > model.clean.c
+        for i in (1, 4, 7)
+            q, b, _, ratio = solution.values[indices[i, 1, 1], :, 1]
+            φ = allocationbelief(grid, i)
+            a = noncommittedtaxallocation(model, φ, xᶜ₀, q, b, sᶜ, 0.4, ratio)
+            @test a.allocation.τ ≈ φ * a.τᶜ + (1 - φ) * a.τⁿᶜ
+            @test a.allocation.x ≈ energyaggregate(a.allocation.xᵈ, xᶜ₀, model.energy)
+        end
+    end
 end
 
 @testset "Electricity reference units and static targets" begin

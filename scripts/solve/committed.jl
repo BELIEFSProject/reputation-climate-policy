@@ -46,12 +46,16 @@ options = parseparameterarguments(ARGS)
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
 xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
-start, deadline = deadlineyears
+years = scriptdatebounds(options)
+start, deadline = years
 T = Float64(deadline - start)
-filename = deadlinefilename("committed", model, xᶜ₀, deadlineyears)
-source = deadlinefilename("netzero", model, xᶜ₀, deadlineyears)
+filename = deadlinefilename("committed", model, xᶜ₀, years)
+source = deadlinefilename("netzero", model, xᶜ₀, years)
 tail = loadnetzero(source)
-ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
+
+if ispath(filename)
+    error("Refusing to overwrite saved results: $(filename).")
+end
 
 ## Solve
 parameters = NetZeroCommittedParameters(model, xᶜ₀, tail)
@@ -59,7 +63,7 @@ reference = committedstationary(model, 0., model.climate.sᶜ₀)
 scale = committedscale(parameters, reference)
 guess = haskey(options, :source) ? loadcollateralguess(options[:source], model, T) : committedguess(parameters, T)
 meshes = (21, 41, 81, 161)
-solution, meshchanges = solvecommitment(parameters, guess, scale, T, meshes)
+solution, meshchanges = solvecommitment(parameters, guess, scale, T, meshes; tolerance = 1e-2)
 
 ## Diagnostics
 terminal = SA.SVector{8}(solution(1.)) .* scale

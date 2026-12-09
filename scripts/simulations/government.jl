@@ -1,13 +1,11 @@
 using Revise
 
 ## Setup
-import Dates
 import JLD2
 import Statistics
 import ArgParse
 import SHA
 import Roots
-import Optim
 import StaticArrays as SA
 import FastInterpolations as FI
 import DifferentialEquations as DE
@@ -40,27 +38,14 @@ includet("../../src/utils/arguments.jl")
 # Run from the project root; overrides select the matching saved equilibrium.
 options = parseparameterarguments(ARGS)
 calibration = Calibration(options)
-model = GeneralEquilibriumModel(calibration)
-source = get(options, :source) do
-    noncommittedfilename(model)
-end
-nodes, xᶜ, t, announcements, values, coordinate = JLD2.jldopen(source, "r") do file
-    file["solution/coordinate"], file["solution/xᶜ"], file["solution/time"], file["solution/announcement"], file["solution/values"], file["problem/beliefcoordinate"]
-end
-model = loadmodel(source)
-grid = coordinate == "m" ? LogitGrid(nodes, xᶜ) : NonCommittedGrid(nodes, xᶜ)
-dimensions = (length(nodes), length(xᶜ), length(t))
-aᶜ = FI.linear_interp(t, announcements)
-# Clamping permits trial steps across the grid edge; the callback stops the realised path there.
-q = FI.linear_interp((nodes, xᶜ, t), reshape(view(values, :, 1, :), dimensions); extrap=FI.ClampExtrap())
-vᵈ = FI.linear_interp((nodes, xᶜ, t), reshape(view(values, :, 2, :), dimensions); extrap=FI.ClampExtrap())
-vᶜ = FI.linear_interp((nodes, xᶜ, t), reshape(view(values, :, 3, :), dimensions); extrap=FI.ClampExtrap())
-ratio = FI.linear_interp((nodes, xᶜ, t), reshape(view(values, :, 5, :), dimensions); extrap=FI.ClampExtrap())
-noncommitted = MarkovParameters(model, grid, aᶜ, q, vᵈ, vᶜ, ratio, Val(:noncommitted))
-committed = MarkovParameters(model, grid, aᶜ, q, vᵈ, vᶜ, ratio, Val(:committed))
+source = markovsource(options, calibration)
+noncommitted, t = loadmarkov(source, Val(:noncommitted))
+committed = markovparameters(noncommitted, Val(:committed))
+model = noncommitted.model
 
 ## Simulate
-φ₀, x₀ = 0.9, model.dirty.kᵈ * calibration.initialcleanratio
+φ₀ = 0.9
+x₀ = model isa CumulativeModel ? first(noncommitted.grid.xᶜ) : model.dirty.kᵈ * calibration.initialcleanratio
 initialstate = MarkovState(log(φ₀ / (1 - φ₀)), x₀, 0., 0., 0.)
 horizon = last(t)
 times = 0.:1.:horizon
@@ -83,7 +68,7 @@ for (name, paths) in zip(names, ensembles)
     exits = count(path -> path.retcode == SciMLBase.ReturnCode.Terminated, paths.u)
     @info "Government simulation" government=name trajectories exits horizon
 end
-filename = savesimulations(simulationfilename("government", model), source, ensembles, names, seed, dt)
+filename = savesimulations(simulationfilename("government", model, source), source, ensembles, names, seed, dt)
 @info "Saved simulations" filename
 
 ## Figures

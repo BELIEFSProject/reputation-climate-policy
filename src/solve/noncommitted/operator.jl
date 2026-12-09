@@ -30,10 +30,10 @@ noncommittedgenerator(model, grid, allocations) = noncommittedgenerator(Val(:pub
 
 beliefstencil(::NonCommittedGrid, government, measure, a, step, signal, i) = beliefstencil(government, measure, a, step, signal)
 levyloading(::NonCommittedGrid, a, signal) = signal.ϵ / signal.σ * a.σφ
-levyloading(::LogitGrid, a, signal) = (signal.ϵ / signal.σ)^2 * (a.τᶜ - a.τⁿᶜ)
+levyloading(::AbstractLogitGrid, a, signal) = (signal.ϵ / signal.σ)^2 * (a.τᶜ - a.τⁿᶜ)
 
 "The public log odds have Itô drift (φ-1/2)σm² although φ itself is a martingale."
-function beliefstencil(grid::LogitGrid, ::AbstractGovernment, ::Val{:public}, a, step, signal, i)
+function beliefstencil(grid::AbstractLogitGrid, ::AbstractGovernment, ::Val{:public}, a, step, signal, i)
     (i == 1 || i == length(grid.m)) && return zero(a.τᶜ), zero(a.τᶜ)
     σm = signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ)
     drift = (belief(grid, i) - one(σm) / 2) * σm^2
@@ -46,7 +46,7 @@ logitdrift(::Val{:departure}, a, signal) = -(signal.ϵ / signal.σ)^2 * (a.τᶜ
 logitdrift(::Val{:deviation}, a, signal) = (signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ))^2 / 2
 
 "A hidden levy changes upward logit rates; the midpoint drift and physical volatility remain frozen."
-function beliefstencil(grid::LogitGrid, ::Government, measure::Union{Val{:noncommitted}, Val{:departure}, Val{:deviation}}, a, step, signal, i)
+function beliefstencil(grid::AbstractLogitGrid, ::Government, measure::Union{Val{:noncommitted}, Val{:departure}, Val{:deviation}}, a, step, signal, i)
     (i == 1 || i == length(grid.m)) && return zero(a.τᶜ), zero(a.τᶜ)
     σm = signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ)
     downward = levyloading(grid, a, signal) * (a.τᶜ + a.τⁿᶜ) / 2
@@ -56,11 +56,12 @@ end
 
 noncommittedlevy(grid::NonCommittedGrid, i, τᶜ, derivative, government::Government, signal) = noncommittedlevy(belief(grid, i), τᶜ, derivative, government, signal)
 
-function noncommittedlevy(::LogitGrid, i, τᶜ, derivative, government::Government, signal)
-    (iszero(τᶜ) || derivative <= zero(derivative)) && return zero(τᶜ + derivative)
-    weight = (signal.ϵ / signal.σ)^2 * derivative
-    weight * τᶜ / (government.κτ + weight)
+function noncommittedratio(∂ₘu, government::Government, signal)
+    weight = (signal.ϵ / signal.σ)^2 * max(∂ₘu, zero(∂ₘu))
+    weight / (government.κτ + weight)
 end
+
+noncommittedlevy(::AbstractLogitGrid, i, τᶜ, ∂ₘu, government::Government, signal) = τᶜ * noncommittedratio(∂ₘu, government, signal)
 
 "Monotone state generator for valuation measures and frozen hidden deviations."
 function noncommittedgenerator(measure::Val, model, grid, allocations)

@@ -1,4 +1,5 @@
 abstract type AbstractNonCommittedGrid end
+abstract type AbstractLogitGrid <: AbstractNonCommittedGrid end
 
 struct NonCommittedGrid{T, TP <: AbstractVector{T}, TX <: AbstractVector{T}} <: AbstractNonCommittedGrid
     φ::TP
@@ -6,16 +7,25 @@ struct NonCommittedGrid{T, TP <: AbstractVector{T}, TX <: AbstractVector{T}} <: 
 end
 
 "Uniform log-odds and capacity grid; outer rows match the known-type continuations."
-struct LogitGrid{T, TM <: AbstractVector{T}, TX <: AbstractVector{T}} <: AbstractNonCommittedGrid
+struct LogitGrid{T, TM <: AbstractVector{T}, TX <: AbstractVector{T}} <: AbstractLogitGrid
     m::TM
     xᶜ::TX
 end
 
+"Uniform log odds, clean capacity and the physical carbon nodes at the initial date."
+struct CarbonGrid{TM <: AbstractVector, TX <: AbstractVector, TS <: AbstractVector} <: AbstractLogitGrid
+    m::TM
+    xᶜ::TX
+    sᶜ::TS
+end
+
 beliefnodes(grid::NonCommittedGrid) = grid.φ
-beliefnodes(grid::LogitGrid) = grid.m
+beliefnodes(grid::AbstractLogitGrid) = grid.m
 beliefname(::NonCommittedGrid) = "φ"
-beliefname(::LogitGrid) = "m"
+beliefname(::AbstractLogitGrid) = "m"
 Base.size(grid::AbstractNonCommittedGrid) = (length(beliefnodes(grid)), length(grid.xᶜ))
+Base.size(grid::CarbonGrid) = (length(grid.m), length(grid.xᶜ), length(grid.sᶜ))
+carbonspeed(model, grid::CarbonGrid) = model.dirty.η * model.dirty.kᵈ / (last(grid.sᶜ) - first(grid.sᶜ))
 
 function logistic(m)
     if m < zero(m)
@@ -26,14 +36,28 @@ function logistic(m)
 end
 
 belief(grid::NonCommittedGrid, i) = grid.φ[i]
-belief(grid::LogitGrid, i) = logistic(grid.m[i])
+belief(grid::AbstractLogitGrid, i) = logistic(grid.m[i])
 allocationbelief(grid::NonCommittedGrid, i) = belief(grid, i)
 
 "Outer logit rows match known-type continuations; interior allocations use the finite posterior."
-function allocationbelief(grid::LogitGrid, i)
+function allocationbelief(grid::AbstractLogitGrid, i)
     i == 1 && return zero(eltype(grid.m))
     i == length(grid.m) && return one(eltype(grid.m))
     belief(grid, i)
+end
+
+"Physical columns (q,b,u,τⁿᶜ/τᶜ) at each calendar date, with m varying fastest."
+struct CarbonNonCommittedTransition{M,G,TT,A,V,S,R,D,I}
+    model::M
+    grid::G
+    t::TT
+    aᶜ::A
+    values::V
+    scale::S
+    residuals::R
+    gain::D
+    upperinvestment::D
+    iterations::I
 end
 
 struct NonCommittedAllocation{T, A}

@@ -9,8 +9,6 @@ function noncommittedallocation(model, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, aⁿᶜ)
     NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, beliefdrift(τⁿᶜ, allocation.τ, σφ, model.signal))...)
 end
 
-noncommittedallocations(model, grid, values, aᶜ, policy) = noncommittedallocations(noncommittedallocation, model, grid, values, aᶜ, policy)
-
 "Interpolate a supplied path guess in posterior probability, retaining its capacity nodes and using flat tail extrapolation."
 function noncommittedguess!(initial, grid::AbstractNonCommittedGrid, φ, values)
     beliefs, capacities = size(grid)
@@ -52,7 +50,7 @@ function noncommittedallocations!(allocations, allocation::F, model, grid, value
 end
 
 "Public equilibrium for a conjectured levy ratio τⁿᶜ/τᶜ; the announcement fixes issuance."
-function noncommittedtaxallocation(model, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, ratio)
+function noncommittedtaxallocation(model::FlowModel, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, ratio)
     taxrule = pᵈ -> expectedtax(permitprice(aᶜ, pᵈ, model.dirty), ratio * permitprice(aᶜ, pᵈ, model.dirty), φ)
     public = cesallocation(model, xᶜ, vᵈ, vᶜ, q, taxrule)
     τᶜ = permitprice(aᶜ, public.pᵈ, model.dirty)
@@ -63,4 +61,25 @@ function noncommittedtaxallocation(model, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, ratio)
     allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, public.xᵈ, public.τ, φ * aᶜ + (1 - φ) * aⁿᶜ)
     σφ = beliefdiffusion(φ, τᶜ, τⁿᶜ, model.signal)
     NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, beliefdrift(τⁿᶜ, allocation.τ, σφ, model.signal))...)
+end
+
+function noncommittedissuance(dirty, aᶜ, pᵈ, τᶜ, τⁿᶜ)
+    τⁿᶜ == τᶜ && return aᶜ
+    iszero(τⁿᶜ) && return dirty.η * dirty.kᵈ
+    dirtyemissions(τⁿᶜ, dirtyoutput(pᵈ, τⁿᶜ, dirty), dirty)
+end
+
+"Firms clear markets at the posterior-weighted levy and collateral b."
+function noncommittedtaxallocation(model::CumulativeModel, φ, xᶜ, q, b, sᶜ, aᶜ, ratio)
+    dirty = model.dirty
+    taxrule = pᵈ -> permitprice(aᶜ, pᵈ, dirty) * expectedtax(1., ratio, φ)
+    production, xᵈ, τ = clearenergy(model, xᶜ, b, taxrule)
+    pᵈ = production.p * first(energymarginals(xᵈ, xᶜ, model.energy))
+    τᶜ = permitprice(aᶜ, pᵈ, dirty)
+    τⁿᶜ = ratio * τᶜ
+    aⁿᶜ = noncommittedissuance(dirty, aᶜ, pᵈ, τᶜ, τⁿᶜ)
+    h = dirtyabatement(τ, xᵈ, dirty)
+    a = collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, φ * aᶜ + (1 - φ) * aⁿᶜ, cleaninvestment(q, model.clean), h, sᶜ)
+    σφ = beliefdiffusion(φ, τᶜ, τⁿᶜ, model.signal)
+    NonCommittedAllocation(a, promote(τᶜ, τⁿᶜ, σφ, beliefdrift(τⁿᶜ, τ, σφ, model.signal))...)
 end

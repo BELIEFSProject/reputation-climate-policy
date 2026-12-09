@@ -66,7 +66,8 @@ tail = NetZeroContinuation(solvenetzero(model, xᶜ₀, 1e-5)...)
 parameters = NetZeroCommittedParameters(model, xᶜ₀, tail)
 reference = committedstationary(model, 0., model.climate.sᶜ₀)
 scale = committedscale(parameters, reference)
-start, deadline = deadlineyears
+years = scriptdatebounds(options)
+start, deadline = years
 T = Float64(deadline - start)
 guess = haskey(options, :source) ? loadcollateralguess(options[:source], model, T) : committedguess(parameters, T)
 solution, meshchanges = solvecommitment(parameters, guess, scale, T, (21, 41, 81, 161))
@@ -80,7 +81,7 @@ carbon = committedcarbonbalance(solution, scale, parameters; tolerance=1e-6)
 terminal = SA.SVector{8}(solution(1.)) .* scale
 @test committedtailallocation(terminal, parameters).e == 0.
 mktempdir() do directory
-    filename = joinpath(directory, basename(deadlinefilename("committed", model, xᶜ₀, deadlineyears)))
+    filename = joinpath(directory, basename(deadlinefilename("committed", model, xᶜ₀, years)))
     savecommitted(filename, solution, scale, model, values, residuals)
     reload = loadcollateralguess(filename, model, T)
     @test reload(0.) ≈ solution(0.) .* scale

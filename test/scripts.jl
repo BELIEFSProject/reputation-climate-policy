@@ -1,6 +1,5 @@
 using Test
 import ArgParse
-import Dates
 import SHA
 import JLD2
 import Roots
@@ -59,6 +58,9 @@ include("../src/utils/saving.jl")
     @test modelhash(model) == modelhash(GeneralEquilibriumModel(Calibration(options)))
     @test modelhash(model) != modelhash(GeneralEquilibriumModel(original))
     @test basename(committedfilename(model)) == "committed-" * modelhash(model) * ".jld2"
+    @test scriptdatebounds(parseparameterarguments(String[])) == (startyear, defaultdeadlineyear)
+    @test scriptdatebounds(parseparameterarguments(["--deadline-year", "2100"])) == (2023, 2100)
+    @test_throws ArgumentError scriptdatebounds(parseparameterarguments(["--deadline-year", "2023"]))
 end
 
 @testset "Saved model formulations" begin
@@ -79,6 +81,23 @@ end
             @test modelhash(restored) == modelhash(model)
         end
     end
+end
+
+@testset "Carbon coordinates and the common deadline in simulations" begin
+    c = Calibration(:electricity)
+    model = GeneralEquilibriumModel(c, EnergyAggregate(c), CumulativeClimate(c))
+    s₀ = model.climate.sᶜ₀
+    grid = CarbonGrid(range(-8., 8.; length=5), range(0.4, 2.5; length=7), range(s₀, s₀ + 10.; length=5))
+    parameters = CarbonMarkovParameters(model, grid, Base.Returns(0.4), Base.Returns(0.2), Base.Returns(0.001), Base.Returns(0.3), 37., Val(:noncommitted))
+    state = MarkovState(0., first(grid.xᶜ), 20., 0., 0.)
+    @test markovpoint(state, parameters, 30.)[3] ≈ s₀ + state.emissions / (1 + 30. * carbonspeed(model, grid))
+    @test markovboundary(state, 30., parameters) > 0.
+    before = markovallocation(state, parameters, 36.)
+    after = markovallocation(state, parameters, 37.)
+    @test before.allocation.e > 0.
+    @test after.allocation.e < 1e-12
+    @test after.τᶜ == after.τⁿᶜ
+    @test all(iszero, markovdiffusion(state, parameters, 37.))
 end
 
 @testset "Conditional-type simulation and domain exit" begin

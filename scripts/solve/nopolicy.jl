@@ -34,7 +34,8 @@ calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
 benchmarkmodel = GeneralEquilibriumModel(calibration, model.energy, Climate(0.))
 xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
-filename = deadlinefilename("nopolicy", model, xᶜ₀, deadlineyears)
+years = scriptdatebounds(options)
+filename = deadlinefilename("nopolicy", model, xᶜ₀, years)
 ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
 
 ## Solve
@@ -56,7 +57,7 @@ allocations = threadedmap(j -> allocation(states[j], carbon[j]), eachindex(state
 mkpath(dirname(filename))
 JLD2.jldopen(filename, "w") do file
     file["problem/parameterhash"] = modelhash(model)
-    file["problem/startyear"] = first(deadlineyears)
+    file["problem/startyear"] = first(years)
     file["problem/xᶜ₀"] = xᶜ₀
     file["solution/steady"] = collect(steady)
     saveallocationpath!(file, "solution/path", times, allocations, carbon)
