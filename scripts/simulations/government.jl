@@ -60,7 +60,7 @@ noncommitted = MarkovParameters(model, grid, aᶜ, q, vᵈ, vᶜ, ratio, Val(:no
 committed = MarkovParameters(model, grid, aᶜ, q, vᵈ, vᶜ, ratio, Val(:committed))
 
 ## Simulate
-φ₀, x₀ = 0.9, model.dirty.kᵈ * (0.46 / 3.61) # Initial capacity ratio in Baldwin et al. (2020).
+φ₀, x₀ = 0.9, model.dirty.kᵈ * calibration.initialcleanratio
 initialstate = MarkovState(log(φ₀ / (1 - φ₀)), x₀, 0., 0., 0.)
 horizon = last(t)
 times = 0.:1.:horizon

@@ -125,7 +125,7 @@ end
     parameters = MarkovParameters(model, narrow, aᶜ, q, vᵈ, vᶜ, ratio, Val(:noncommitted))
     stopped = DE.solve(DE.remake(problem; p=parameters), SDE.EM(); seed=UInt64(123), dt=0.1, adaptive=false, callback)
     @test stopped.retcode == SciMLBase.ReturnCode.Terminated
-    @test last(stopped.t) ≈ 0.01
+    @test last(stopped.t) ≈ (last(narrow.xᶜ) - state.xᶜ) / markovdrift(state, parameters, 0.).xᶜ
     @test last(stopped.u).xᶜ ≈ last(narrow.xᶜ)
     mktempdir() do directory
         filename = joinpath(directory, "simulation.jld2")

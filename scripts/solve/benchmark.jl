@@ -46,7 +46,7 @@ signal = Signal(calibration)
 government = Government(calibration)
 # This closed-form two-state illustration retains additive energy; the full CES benchmark is solvenopolicy.
 model = GeneralEquilibriumModel(household, firm, AdditiveEnergy(), dirty, clean, climate, bank, signal, government)
-xᶜ₀ = calibration.kᵈ * (0.46 / 3.61) # Initial capacity ratio in Baldwin et al. (2020).
+xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
 
 ## Solve
 solution, origin, ū = solvenoclimate(model, xᶜ₀)

@@ -62,7 +62,7 @@ parameters = MarkovParameters(model, grid, aᶜ, q, vᵈ, vᶜ, ratio, Val(:nonc
 
 ## Simulate
 priors = (0.1, 0.5, 0.9)
-x₀ = model.dirty.kᵈ * (0.46 / 3.61) # Initial capacity ratio in Baldwin et al. (2020).
+x₀ = model.dirty.kᵈ * calibration.initialcleanratio
 initialstates = [MarkovState(log(φ / (1 - φ)), x₀, 0., 0., 0.) for φ in priors]
 horizon = last(t)
 times = 0.:horizon

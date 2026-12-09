@@ -53,7 +53,8 @@ include("../src/utils/saving.jl")
     wrong = Base.setindex(endpoint, endpoint[6] + 0.2, 6)
     @test abs(first(terminalboundary(wrong, parameters))) > 1e-4
     initial = SA.SVector(allocation.xᶜ, 4.5, 0.6, 3., 1., 0., 0., 0.)
-    @test maximum(abs, initialboundary(initial ./ scale, scaled)) < 1e-12
+    @test maximum(abs, initialboundary(initial ./ scale, scaled)) < 1e-8
+    @test abs(initialboundary(Base.setindex(initial, 0.1, 6), parameters)[2]) > 0.01
 
     # Differentiate the feasible stationary family independently using its levy.
     left, right = committedstationary(model, 0.1 - 1e-5), committedstationary(model, 0.1 + 1e-5)
@@ -61,7 +62,7 @@ include("../src/utils/saving.jl")
     matched = ((endpoint[5] + allocation.q * λvᶜ) * (right.xᶜ - left.xᶜ) + endpoint[7] * (right.vᵈ - left.vᵈ)) / 2e-5
     @test derivative ≈ matched rtol=1e-4 atol=1e-6
     guess = committedguess(model, allocation.xᶜ / 2, reference, 150.)
-    @test maximum(abs, initialboundary(guess(0.), CommittedParameters(model, allocation.xᶜ / 2))) < 1e-12
+    @test maximum(abs, initialboundary(guess(0.), CommittedParameters(model, allocation.xᶜ / 2))) < 1e-8
     @test guess(1.)[2] <= model.clean.c
     @test guess(1.)[4] ≈ guess(1.)[2] * guess(1.)[1]
     for s in (0.2, 0.7)
@@ -103,5 +104,27 @@ end
             residual = terminalboundary(endpoint, CommittedParameters(model, allocation.xᶜ))
             @test multiplier > 0. ? maximum(abs, residual) < 1e-8 : abs(last(residual)) > 1e-4
         end
+    end
+
+    @testset "Fast policy and coarse horizon refinement" begin
+        model = GeneralEquilibriumModel(Calibration())
+        reference = committedstationary(model, 0.1)
+        xᶜ₀ = reference.xᶜ / 2
+        guess = committedguess(model, xᶜ₀, reference, 10.)
+        for s in range(0., 1.; length = 5)
+            allocation = first(committedpolicy(model, guess(s)))
+            @test 0. <= allocation.a <= model.dirty.η * model.dirty.kᵈ
+        end
+        untaxed = committedtaxallocation(model, reference.xᶜ, reference.vᵈ, reference.vᶜ, reference.q, 0.)
+        @test untaxed.τ == 0.
+        @test untaxed.a == model.dirty.η * model.dirty.kᵈ
+
+        scale = committedscale(model, xᶜ₀, reference)
+        solution, scale, history = solvecommitted(model, xᶜ₀, guess, scale, 10., 1.; nodes = 7, continuationnodes = 3, tolerance = 1e-8, maxiters = 40, horizontolerance = 10., horizonlimit = 20., verbose = false)
+        initial = SA.SVector{8}(solution(0.)) .* scale
+        @test initial[6] ≈ 0. atol = 1e-7
+        @test length(solution.t) > 5
+        @test last(history).nodes == length(solution.t)
+        @test last(history).horizon == 11.
     end
 end

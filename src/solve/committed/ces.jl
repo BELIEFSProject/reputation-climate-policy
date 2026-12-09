@@ -1,39 +1,51 @@
-function energyresidual(z, (model, xᵈ, xᶜ, vᵈ, vᶜ))
-    productionallocation(model, z, vᵈ, vᶜ).x - energyaggregate(xᵈ, xᶜ, model.energy)
+function energyresidual(z, (model, xᵈ, xᶜ, b))
+    productionallocation(model, z, b).x - energyaggregate(xᵈ, xᶜ, model.energy)
 end
 
 "Clear labour and composite-energy demand for supplied dirty and clean quantities."
-function energyallocation(model, xᵈ, xᶜ, vᵈ, vᶜ)
-    residual = Base.Fix2(energyresidual, (model, xᵈ, xᶜ, vᵈ, vᶜ))
+energyallocation(model, xᵈ, xᶜ, vᵈ, vᶜ) = energyallocation(model, xᵈ, xᶜ, collateral(model.bank, vᵈ, vᶜ))
+
+function energyallocation(model, xᵈ, xᶜ, b)
+    residual = Base.Fix2(energyresidual, (model, xᵈ, xᶜ, b))
     z = committedroot(residual, 1.)
-    productionallocation(model, z, vᵈ, vᶜ)
+    productionallocation(model, z, b)
 end
 
 "A supplied dirty price determines dirty supply, composite energy and the energy–labour ratio directly."
-function priceallocation(pᵈ, (model, xᶜ, vᵈ, vᶜ, taxrule))
+function priceallocation(pᵈ, (model, xᶜ, b, taxrule))
     τ = taxrule(pᵈ)
     xᵈ = dirtyoutput(pᵈ, τ, model.dirty)
     x = energyaggregate(xᵈ, xᶜ, model.energy)
     p = pᵈ / first(energymarginals(xᵈ, xᶜ, model.energy))
     z = inputratio(p, x, model)
-    productionallocation(model, z, vᵈ, vᶜ), xᵈ, τ
+    productionallocation(model, z, b), xᵈ, τ
 end
 
 function dirtypriceresidual(pᵈ, parameters)
-    production, xᵈ, τ = priceallocation(pᵈ, parameters)
-    production.x - energyaggregate(xᵈ, parameters[2], first(parameters).energy)
+    model, xᶜ, _, _ = parameters
+    production, xᵈ, _ = priceallocation(pᵈ, parameters)
+    production.x - energyaggregate(xᵈ, xᶜ, model.energy)
 end
 
 "Clear dirty-energy supply against its sector price; taxrule gives the expected levy."
 cesallocation(model::FlowModel, xᶜ, vᵈ, vᶜ, q, taxrule) = cesallocation(model, xᶜ, vᵈ, vᶜ, q, taxrule, 0.)
 
 function cesallocation(model, xᶜ, vᵈ, vᶜ, q, taxrule, sᶜ)
-    parameters = (model, xᶜ, vᵈ, vᶜ, taxrule)
-    pᵈ = committedroot(Base.Fix2(dirtypriceresidual, parameters), model.dirty.γᵈ * model.dirty.kᵈ)
-    production, xᵈ, τ = priceallocation(pᵈ, parameters)
+    production, xᵈ, τ = clearenergy(model, xᶜ, collateral(model.bank, vᵈ, vᶜ), taxrule)
     h = dirtyabatement(τ, xᵈ, model.dirty)
     a = τ == 0. ? model.dirty.η * model.dirty.kᵈ : model.dirty.η * xᵈ - h
     committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, sᶜ)
+end
+
+function clearenergy(model, xᶜ, b, taxrule)
+    parameters = (model, xᶜ, b, taxrule)
+    pᵈ = committedroot(Base.Fix2(dirtypriceresidual, parameters), model.dirty.γᵈ * model.dirty.kᵈ)
+    priceallocation(pᵈ, parameters)
+end
+
+function untaxedcollateralallocation(model, xᶜ, q, b, sᶜ)
+    production, xᵈ, τ = clearenergy(model, xᶜ, b, Base.Returns(zero(b)))
+    collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, model.dirty.η * model.dirty.kᵈ, cleaninvestment(q, model.clean), zero(xᵈ), sᶜ)
 end
 
 committedtaxallocation(model::FlowModel, xᶜ, vᵈ, vᶜ, q, τ) = committedtaxallocation(model, xᶜ, vᵈ, vᶜ, q, τ, 0.)
@@ -43,8 +55,7 @@ committedallocation(model::FlowModel, xᶜ, vᵈ, vᶜ, q, a) = committedallocat
 
 function committedallocation(model, xᶜ, vᵈ, vᶜ, q, a, sᶜ)
     allocation = cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> permitprice(a, pᵈ, model.dirty), sᶜ)
-    production = productionallocation(model, allocation.z, vᵈ, vᶜ)
-    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, allocation.xᵈ, allocation.τ, a, sᶜ)
+    committedwithissuance(allocation, a)
 end
 
 function committedallocation(model::GeneralEquilibriumModel{H, F, E, D}, xᶜ, vᵈ, vᶜ, q, a, sᶜ) where {H, F, E, D <: UnabatedDirtyEnergy}
@@ -54,16 +65,18 @@ function committedallocation(model::GeneralEquilibriumModel{H, F, E, D}, xᶜ, v
         return committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, 0., Inf, a, sᶜ)
     end
     allocation = cesallocation(model, xᶜ, vᵈ, vᶜ, q, pᵈ -> permitprice(a, pᵈ, model.dirty), sᶜ)
-    production = productionallocation(model, allocation.z, vᵈ, vᶜ)
-    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, allocation.xᵈ, allocation.τ, a, sᶜ)
+    committedwithissuance(allocation, a)
 end
 
 terminalallocation(ratio, parameters::Tuple) = terminalallocation(ratio, parameters...)
 terminalallocation(ratio, model::FlowModel, τ, r, c) = terminalallocation(ratio, model, τ, r, c, 0.)
 
-function terminalallocation(ratio, model::AbstractModel, τ, r, c, sᶜ)
+terminalallocation(ratio, model::AbstractModel, τ::Real, r, c, sᶜ) = terminalallocation(ratio, model, Base.Returns(τ), r, c, sᶜ)
+
+function terminalallocation(ratio, model::AbstractModel, taxrule, r, c, sᶜ)
     gᵈ, gᶜ = energymarginals(ratio, 1., model.energy)
     p = r * c / gᶜ
+    τ = taxrule(p * gᵈ)
     xᵈ = dirtyoutput(p * gᵈ, τ, model.dirty)
     xᶜ = xᵈ / ratio
     vᵈ = dirtyprofit(p * gᵈ, τ, xᵈ, model.dirty) / r
@@ -86,20 +99,102 @@ committedstationary(model::FlowModel, τ) = committedstationary(model, τ, 0.)
 
 function committedstationary(model, τ, sᶜ)
     parameters = (model, τ, model.household.r, model.clean.c, sᶜ)
-    ratio = committedroot(Base.Fix2(stationaryresidual, parameters), 1.)
-    terminalallocation(ratio, parameters)
+    residual = z -> stationaryresidual(exp(z), parameters)
+    lower, upper = -5., 5.
+    for _ in 1:20
+        if signbit(residual(lower)) != signbit(residual(upper))
+            ratio = exp(Roots.find_zero(residual, (lower, upper), Roots.Bisection()))
+            return terminalallocation(ratio, parameters)
+        end
+        lower -= 5
+        upper += 5
+    end
+    error("Could not bracket the stationary dirty/clean input ratio.")
 end
 
 committedhamiltonian(allocation::CommittedAllocation, λq, λvᵈ, λvᶜ) = allocation.payoff - (λq + allocation.xᶜ * λvᶜ) * allocation.pᶜ - λvᵈ * allocation.profit
 committedhamiltonian(allocation::CommittedAllocation, λq, λvᵈ, λvᶜ, λsᶜ) = committedhamiltonian(allocation, λq, λvᵈ, λvᶜ) + λsᶜ * allocation.e
 
-committedpolicy(model::FlowModel, u::SA.StaticVector{8}) = committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8])
-committedpolicy(model::CumulativeModel, u::SA.StaticVector{10}) = committedpolicy(model, u[1], u[3], u[4], u[2], u[7], u[8], u[9], u[5], u[10])
+function committedpolicy(model::FlowModel, u::SA.StaticVector{8})
+    state = committedstate(u)
+    committedpolicy(model, state.xᶜ, state.vᵈ, state.vᶜ, state.q, state.λq, state.λvᵈ, state.λvᶜ)
+end
 
-"Negative of the issuance-dependent Hamiltonian, for bounded scalar minimisation."
-function committedobjective(a, (model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ, sᶜ, λsᶜ))
+function committedpolicy(model::CumulativeModel, u::SA.StaticVector{10})
+    state = committedstate(u)
+    committedpolicy(model, state.xᶜ, state.vᵈ, state.vᶜ, state.q, state.λq, state.λvᵈ, state.λvᶜ, state.sᶜ, state.λsᶜ)
+end
+
+function committedhamiltonianderivative(a, (model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ, sᶜ, λsᶜ))
     allocation = committedallocation(model, xᶜ, vᵈ, vᶜ, q, a, sᶜ)
-    -committedhamiltonian(allocation, λq, λvᵈ, λvᶜ, λsᶜ)
+    ∂w, ∂p, ∂π, ∂e = committedderivatives(model, allocation, sᶜ)
+    ∂w[4] - (λq + xᶜ * λvᶜ) * ∂p[4] - λvᵈ * ∂π[4] + λsᶜ * ∂e[4]
+end
+
+function committedjointallocation(variables, (model, xᶜ, vᵈ, vᶜ, q, sᶜ))
+    a, pᵈ = variables
+    τ = permitprice(a, pᵈ, model.dirty)
+    xᵈ = dirtyoutput(pᵈ, τ, model.dirty)
+    x = energyaggregate(xᵈ, xᶜ, model.energy)
+    p = pᵈ / first(energymarginals(xᵈ, xᶜ, model.energy))
+    z = inputratio(p, x, model)
+    production = productionallocation(model, z, vᵈ, vᶜ)
+    committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, sᶜ)
+end
+
+function committedjointresidual(variables, (model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ, sᶜ, λsᶜ))
+    allocation = committedjointallocation(variables, (model, xᶜ, vᵈ, vᶜ, q, sᶜ))
+    ∂w, ∂p, ∂π, ∂e = committedderivatives(model, allocation, sᶜ)
+    market = allocation.x - energyaggregate(allocation.xᵈ, xᶜ, model.energy)
+    foc = ∂w[4] - (λq + xᶜ * λvᶜ) * ∂p[4] - λvᵈ * ∂π[4] + λsᶜ * ∂e[4]
+    SA.SVector(market / max(allocation.x, xᶜ, 1.), foc / max(abs(allocation.payoff), 1.))
+end
+
+function committedissuancefoc(parameters, upper)
+    issuanceroot(Base.Fix2(committedhamiltonianderivative, parameters), upper)
+end
+
+issuanceroot(derivative, upper) = issuanceroot(derivative, zero(upper), upper)
+
+function issuanceroot(derivative, lower, upper)
+    if derivative(lower) <= zero(upper)
+        return lower
+    end
+    upperinterior = upper * (1 - sqrt(eps(one(upper))))
+    if derivative(upperinterior) >= zero(upper)
+        return upper
+    end
+    Roots.find_zero(derivative, (lower, upperinterior), Roots.A42(); xtol = 1e-12)
+end
+
+function committedjointvariables(transformed, upper)
+    issuance = upper * (1 + tanh(transformed[1])) / 2
+    dirtyprice = exp(transformed[2])
+    SA.SVector(issuance, dirtyprice)
+end
+
+function committedjointtransformedresidual(transformed, (parameters, upper))
+    committedjointresidual(committedjointvariables(transformed, upper), parameters)
+end
+
+function committedjointissuance(parameters, upper, untaxed)
+    transformed = SA.SVector(zero(upper), log(untaxed.pᵈ))
+    problem = SciMLBase.NonlinearProblem(committedjointtransformedresidual, transformed, (parameters, upper))
+    solution = NonlinearSolve.solve(problem, NonlinearSolve.NewtonRaphson(; autodiff = ADTypes.AutoFiniteDiff()); abstol = 1e-10, reltol = 1e-10, maxiters = 12)
+    if !SciMLBase.successful_retcode(solution)
+        return nothing
+    end
+    variables = committedjointvariables(solution.u, upper)
+    issuance, dirtyprice = variables
+    if !(zero(upper) <= issuance <= upper) || !isfinite(dirtyprice)
+        return nothing
+    end
+    allocation = committedjointallocation(variables, (parameters[1], parameters[2], parameters[3], parameters[4], parameters[5], parameters[9]))
+    residual = committedjointresidual(variables, parameters)
+    if maximum(abs, residual) > 1e-8 || abs(allocation.a - allocation.e) > 1e-7
+        return nothing
+    end
+    allocation
 end
 
 function committedpolicy(model::FlowModel, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ)
@@ -107,14 +202,16 @@ function committedpolicy(model::FlowModel, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λv
     allocation, ∂w, ∂p, ∂π
 end
 
-"Maximise the Hamiltonian with scalar Brent and explicit comparisons at both policy bounds."
+"Maximise the concave Hamiltonian with a bracketed derivative root and explicit bound comparisons."
 function committedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ, sᶜ, λsᶜ)
     untaxed = committedtaxallocation(model, xᶜ, vᵈ, vᶜ, q, 0., sᶜ)
     upper = model.dirty.η * untaxed.xᵈ
-    objective = Base.Fix2(committedobjective, (model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ, sᶜ, λsᶜ))
-    result = Optim.optimize(objective, 0., upper, Optim.Brent(); rel_tol=1e-10, abs_tol=1e-12, store_trace=false, show_trace=false)
-    Optim.converged(result) || error("Committed Hamiltonian maximisation failed after $(Optim.iterations(result)) iterations.")
-    allocation = committedallocation(model, xᶜ, vᵈ, vᶜ, q, Optim.minimizer(result), sᶜ)
+    parameters = (model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ, sᶜ, λsᶜ)
+    allocation = model isa CumulativeModel ? nothing : committedjointissuance(parameters, upper, untaxed)
+    if isnothing(allocation)
+        issuance = committedissuancefoc(parameters, upper)
+        allocation = committedallocation(model, xᶜ, vᵈ, vᶜ, q, issuance, sᶜ)
+    end
     value = committedhamiltonian(allocation, λq, λvᵈ, λvᶜ, λsᶜ)
     abated = committedallocation(model, xᶜ, vᵈ, vᶜ, q, 0., sᶜ)
     abatedvalue = committedhamiltonian(abated, λq, λvᵈ, λvᶜ, λsᶜ)
@@ -129,8 +226,8 @@ function committedpolicy(model, xᶜ, vᵈ, vᶜ, q, λq, λvᵈ, λvᶜ, sᶜ, 
     allocation, ∂w, ∂p, ∂π, ∂e
 end
 
-function terminalpriceresidual(xᵈ, (model, xᶜ, vᵈ, q))
-    production = energyallocation(model, xᵈ, xᶜ, vᵈ, q * xᶜ)
+function terminalpriceresidual(xᵈ, (model, xᶜ, b, q))
+    production = energyallocation(model, xᵈ, xᶜ, b)
     production.p * last(energymarginals(xᵈ, xᶜ, model.energy)) - model.household.r * q
 end
 
@@ -144,27 +241,39 @@ end
 "Stationary private allocation and current payoff derivatives in (xᶜ,vᵈ,q), holding carbon fixed."
 function committedtail(model, xᶜ, vᵈ, q, sᶜ)
     r = model.household.r
-    xᵈ = committedroot(Base.Fix2(terminalpriceresidual, (model, xᶜ, vᵈ, q)), model.dirty.kᵈ / 2)
-    production = energyallocation(model, xᵈ, xᶜ, vᵈ, q * xᶜ)
+    wd, wc = collateralweights(model.bank)
+    vᶜ = q * xᶜ
+    b = wd * vᵈ + wc * vᶜ
+    tail, ∂pᵈ, _, ∂y, ∂w, ∂τ, ∂e = stationarytail(model, xᶜ, b, q, sᶜ)
+    production = productionallocation(model, tail.z, b)
+    allocation = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, tail.xᵈ, tail.τ, tail.a, 0., tail.h, sᶜ)
+    jacobian = SA.SMatrix{3, 3}(1., wc * q, 0., 0., wd, 0., 0., wc * xᶜ, 1.)
+    ∂f = SA.SVector(0., 1., 0.) - transpose(jacobian) * (tail.xᵈ * ∂pᵈ - tail.e * ∂τ) / r
+    allocation, ∂f, transpose(jacobian) * ∂w / r, transpose(jacobian) * ∂τ, transpose(jacobian) * ∂e, transpose(jacobian) * ∂y
+end
+
+"Private stationary allocation from pᶜ=rq, extended smoothly outside the issuance bounds for terminal matching."
+function stationarytail(model, xᶜ, b, q, sᶜ)
+    r = model.household.r
+    xᵈ = committedroot(Base.Fix2(terminalpriceresidual, (model, xᶜ, b, q)), model.dirty.kᵈ / 2)
+    production = energyallocation(model, xᵈ, xᶜ, b)
     gᵈ, gᶜ = energymarginals(xᵈ, xᶜ, model.energy)
     hessian = energyhessian(xᵈ, xᶜ, model.energy)
     τ = (production.p * gᵈ - model.dirty.γᵈ * xᵈ) / model.dirty.η
     h = abatementresponse(τ, model.dirty)
-    allocation = committedallocationat(model, xᶜ, vᵈ, q * xᶜ, q, production, xᵈ, τ, model.dirty.η * xᵈ - h, 0., h, sᶜ)
+    allocation = collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, model.dirty.η * xᵈ - h, 0., h, sᶜ)
     jacobian = SA.SMatrix{2, 2}(production.xz, production.pz * gᶜ, -gᵈ, production.p * hessian[2, 1])
-    forcing = SA.SMatrix{2, 3}(gᶜ - production.xvᶜ * q, -production.pvᶜ * q * gᶜ - production.p * hessian[2, 2], -production.xv, -production.pv * gᶜ, -production.xvᶜ * xᶜ, r - production.pvᶜ * xᶜ * gᶜ)
+    forcing = SA.SMatrix{2, 3}(gᶜ, -production.p * hessian[2, 2], -production.xb, -production.pb * gᶜ, 0., r)
     derivatives = jacobian \ forcing
     ∂z, ∂xᵈ = SA.SVector{3}(derivatives[1, :]), SA.SVector{3}(derivatives[2, :])
-    ∂vᶜ = SA.SVector(q, 0., xᶜ)
-    ∂n = production.nz * ∂z + SA.SVector(0., production.nv, 0.) + production.nvᶜ * ∂vᶜ
-    ∂p = production.pz * ∂z + SA.SVector(0., production.pv, 0.) + production.pvᶜ * ∂vᶜ
+    ∂n = production.nz * ∂z + SA.SVector(0., production.nb, 0.)
+    ∂p = production.pz * ∂z + SA.SVector(0., production.pb, 0.)
     ∂pᵈ = gᵈ * ∂p + production.p * (hessian[1, 1] * ∂xᵈ + hessian[1, 2] * SA.SVector(1., 0., 0.))
     ∂τ = (∂pᵈ - model.dirty.γᵈ * ∂xᵈ) / model.dirty.η
     ∂h = abatementresponse(∂τ, model.dirty)
     ∂e = model.dirty.η * ∂xᵈ - ∂h
-    ∂y = production.yz * ∂z + SA.SVector(0., production.yv, 0.) + production.yvᶜ * ∂vᶜ
-    damage, ∂ed, ∂sd = damages(allocation.e, sᶜ, model.climate)
+    ∂y = production.yz * ∂z + SA.SVector(0., production.yb, 0.)
+    damage, ∂ed, _ = damages(allocation.e, sᶜ, model.climate)
     ∂w = (1 - damage) * ∂y - model.household.ν * production.n^inversefrisch(model.household) * ∂n - model.government.υ * xᵈ * ∂xᵈ - marginalabatementcost(h, model.dirty) * ∂h - ∂ed * production.y * ∂e - model.government.κτ * τ * ∂τ
-    ∂f = SA.SVector(0., 1., 0.) - (xᵈ * ∂pᵈ - allocation.e * ∂τ) / r
-    allocation, ∂f, ∂w / r, ∂τ, ∂e, ∂y
+    allocation, ∂pᵈ, ∂xᵈ, ∂y, ∂w, ∂τ, ∂e
 end

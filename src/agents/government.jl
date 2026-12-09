@@ -26,6 +26,7 @@ function CostlessGovernment(κᵇ, τ̄, υ)
     CostlessGovernment(parameters..., zero(first(parameters)))
 end
 
+CostlessGovernment(κᵇ, τ̄, υ, κτ) = CostlessGovernment(κᵇ, τ̄, υ)
 CostlessGovernment(calibration::Calibration) = CostlessGovernment(calibration.κᵇ, calibration.τ̄, calibration.υ)
 
 policycost(τ, government::Government) = government.κτ * τ^2 / 2

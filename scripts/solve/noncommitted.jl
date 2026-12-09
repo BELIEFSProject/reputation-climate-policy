@@ -58,12 +58,13 @@ if !isfile(source)
     error("Committed solution not found: $(source). Run scripts/solve/committed.jl with the same calibration and confirm that it saves successfully, or supply an existing file with --source.")
 end
 model = loadmodel(source)
+model isa FlowModel || error("This solver uses flow damages. A cumulative-carbon announcement requires the carbon state in the noncommitted grid.")
 dates, announcements, a∞ = JLD2.jldopen(source, "r") do file
     file["solution/time"], file["solution/allocation/a"], file["problem/tailissuance"]
 end
 horizon = last(dates)
-announcements[end] = a∞
-aᶜ = FI.linear_interp(dates, announcements)
+announcement = FI.linear_interp(dates, announcements)
+aᶜ = @closure t -> t < horizon ? announcement(t) : a∞
 @info "Loaded committed announcement" source horizon parameterhash=modelhash(model)
 
 ## Numerical inputs

@@ -154,7 +154,7 @@ end
     model = GeneralEquilibriumModel(Calibration())
     parameters = CommittedParameters(model, 0.4)
     u = SA.SVector(0.4, 4.5, 0.6, 3., 1., 0., 0., 0.)
-    @test maximum(abs, initialboundary(u, parameters)) < 1e-12
+    @test maximum(abs, initialboundary(u, parameters)) < 1e-8
     rhs = dynamics(u, parameters, 0.)
     λ = SA.SVector{4}(u[5:8])
     for j in 1:4

@@ -44,7 +44,7 @@ includet("../../src/utils/saving.jl")
 options = parseparameterarguments(ARGS)
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
-xᶜ₀ = calibration.kᵈ * (0.46 / 3.61)
+xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
 
 ## Solve
 # Climate parameters are illustrative in normalised emissions units; only γᵀ follows Dietz–Venmans.

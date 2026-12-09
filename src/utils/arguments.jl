@@ -20,6 +20,7 @@ function parameterargumentsettings()
         :τ̄ => ["--tax-target", "--τ̄"],
         :κᵇ => ["--behavioural-curvature", "--kappa-b", "--κᵇ"],
         :kᵈ => ["--dirty-capacity", "--kᵈ"],
+        :initialcleanratio => ["--initial-clean-ratio"],
         :γᵈ => ["--dirty-cost", "--γᵈ"],
         :η => ["--emissions-intensity", "--η"],
         :ζ => ["--abatement-cost", "--zeta", "--ζ"],
@@ -40,7 +41,7 @@ function parameterargumentsettings()
         "--calibration"
             arg_type = String
             default = "baldwin"
-            help = "Calibration preset: baldwin or illustrative; individual parameter overrides take precedence."
+            help = "Calibration preset: baldwin, illustrative or electricity; individual parameter overrides take precedence."
         "--preferred-tax"
             arg_type = Float64
             dest_name = "preferredtax"

@@ -137,8 +137,5 @@ function cleaninvestment(qᵉ, ce::CleanEnergy)
     max((qᵉ - ce.c) / ce.ξ, 0)
 end
 
-"Constant-policy clean marginal investment value."
-cleanmarginalvalue(p, investment, r, ce::CleanEnergy) = p / r
-
 "Clean equity cash flow, after installation and adjustment spending."
 cleanprofit(p, xᶜ, investment, clean::CleanEnergy) = p * xᶜ - clean.c * investment - clean.ξ * investment^2 / 2

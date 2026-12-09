@@ -13,6 +13,12 @@ end
 
 committedfilename(model) = normpath(joinpath(@__DIR__, "..", "..", "data", "committed", "committed-" * modelhash(model) * ".jld2"))
 
+function committedfilename(model, tail, xᶜ₀)
+    identity = modelhash(model) * "/" * string(nameof(typeof(tail))) * "/" * repr(xᶜ₀)
+    hash = bytes2hex(SHA.sha256(identity))[1:16]
+    joinpath(dirname(committedfilename(model)), "committed-" * hash * ".jld2")
+end
+
 simulationfilename(name, model) = normpath(joinpath(@__DIR__, "..", "..", "data", "simulations", name * "-" * modelhash(model) * ".jld2"))
 
 loadprimitive(file, name, type) = type((file["parameters/$(name)/$(field)"] for field in fieldnames(type))...)
@@ -28,7 +34,8 @@ function loadmodel(filename)
         climate = loadprimitive(file, "climate", haskey(file, "parameters/climate/β") ? CumulativeClimate : Climate)
         bank = loadprimitive(file, "bank", Bank)
         signal = loadprimitive(file, "signal", Signal)
-        government = loadprimitive(file, "government", iszero(file["parameters/government/κτ"]) ? CostlessGovernment : Government)
+        governmenttype = iszero(file["parameters/government/κτ"]) ? CostlessGovernment : Government
+        government = loadprimitive(file, "government", governmenttype)
         GeneralEquilibriumModel(household, firm, energy, dirty, clean, climate, bank, signal, government)
     end
 end
@@ -89,8 +96,8 @@ function savecommitted(diagnostics::F, filename, solution, scale, model) where F
     end
     mkpath(dirname(filename))
     states = map(u -> SA.SVector{length(scale)}(u) .* scale, solution.u)
-    allocations = map(u -> first(committedpolicy(model, u)), states)
     parameters = solution.prob.p.parameters
+    allocations = map(u -> first(committedpolicy(parameters, u)), states)
     tail = committedtailallocation(last(states), parameters)
     JLD2.jldopen(filename, "w") do file
         file["problem/objective"] = "Government payoff maximisation"
@@ -100,6 +107,7 @@ function savecommitted(diagnostics::F, filename, solution, scale, model) where F
         file["problem/implementationcost"] = model.government.κτ
         file["problem/issuancebound"] = model.dirty.η * model.dirty.kᵈ
         file["problem/φ₀"] = 1.
+        file["problem/xᶜ₀"] = parameters.xᶜ₀
         file["problem/horizon"] = solution.prob.p.horizon
         file["problem/tailissuance"] = tail.a
         file["solution/time"] = solution.t .* solution.prob.p.horizon
@@ -108,7 +116,7 @@ function savecommitted(diagnostics::F, filename, solution, scale, model) where F
         file["solution/scale"] = collect(scale)
         file["diagnostics/retcode"] = string(solution.retcode)
         file["diagnostics/residual"] = maximum(abs, solution.resid)
-        file["diagnostics/terminalresidual"] = collect(terminalboundary(last(states), parameters))
+        file["diagnostics/terminalresidual"] = collect(terminalboundary(last(states), parameters, scale))
         for name in fieldnames(typeof(tail))
             file["solution/tail/$(name)"] = getfield(tail, name)
         end
@@ -117,14 +125,43 @@ function savecommitted(diagnostics::F, filename, solution, scale, model) where F
         for name in fieldnames(eltype(allocations))
             file["solution/allocation/$(name)"] = map(a -> getfield(a, name), allocations)
         end
-        for componentname in fieldnames(typeof(model))
-            component = getfield(model, componentname)
-            for name in fieldnames(typeof(component))
-                file["parameters/$(componentname)/$(name)"] = getfield(component, name)
-            end
-        end
+        saveprimitives!(file, model)
     end
     filename
+end
+
+const deadlineyears = (2023, 2060)
+const comparisonhorizon = 150.
+
+function deadlinefilename(name, model, xᶜ₀, years)
+    identity = modelhash(model) * "/" * repr(xᶜ₀) * "/" * repr(years)
+    hash = bytes2hex(SHA.sha256(identity))[1:16]
+    normpath(joinpath(@__DIR__, "..", "..", "data", name, name * "-" * string(last(years)) * "-" * hash * ".jld2"))
+end
+
+function saveallocationpath!(file, group, times, allocations, carbon)
+    file["$(group)/time"] = collect(times)
+    file["$(group)/sᶜ"] = carbon
+    for name in fieldnames(eltype(allocations))
+        file["$(group)/$(name)"] = map(a -> getfield(a, name), allocations)
+    end
+end
+
+function saveprimitives!(file, model)
+    for componentname in fieldnames(typeof(model))
+        component = getfield(model, componentname)
+        for name in fieldnames(typeof(component))
+            file["parameters/$(componentname)/$(name)"] = getfield(component, name)
+        end
+    end
+end
+
+function loadnetzero(filename)
+    isfile(filename) || error("Zero-issuance continuation not found: $(filename). Run scripts/solve/netzero.jl with the same calibration.")
+    JLD2.jldopen(filename, "r") do file
+        steady = SA.SVector{3}(file["solution/steady"])
+        NetZeroContinuation(steady, file["solution/xᶜ"], file["solution/values"], file["solution/slopes"])
+    end
 end
 
 "Reload a saved path as (guess, scale), converting legacy cost-minimisation costates."
@@ -133,7 +170,7 @@ function loadcommittedguess(filename)
         states = file["solution/states"]
         objective = haskey(file, "problem/objective") ? file["problem/objective"] : "Cost minimisation"
         if objective == "Cost minimisation"
-            states[5:8, :] .*= -1.
+            states[(size(states, 1) ÷ 2 + 1):end, :] .*= -1.
         elseif !(objective in ("Welfare maximisation", "Government payoff maximisation"))
             error("Unknown objective convention in saved results: $(objective).")
         end
@@ -146,6 +183,31 @@ function loadcommittedguess(filename)
         ((1 - weight) * SA.SVector{length(scale)}(view(states, :, j)) + weight * SA.SVector{length(scale)}(view(states, :, j + 1))) ./ scale
     end
     guess, scale
+end
+
+"Map saved physical coordinates by name. Legacy paths omitted carbon or used two sector valuations."
+function loadcollateralguess(filename, model::CumulativeModel, horizon)
+    guess, scale = loadcommittedguess(filename)
+    order, previoushorizon = JLD2.jldopen(filename, "r") do file
+        legacy = length(scale) == 10 ? ["xᶜ", "q", "vᵈ", "vᶜ", "sᶜ", "λxᶜ", "λq", "λvᵈ", "λvᶜ", "λsᶜ"] : ["xᶜ", "q", "vᵈ", "vᶜ", "λxᶜ", "λq", "λvᵈ", "λvᶜ"]
+        order = haskey(file, "solution/order") ? file["solution/order"] : legacy
+        order, file["problem/horizon"]
+    end
+    columns = Dict(name => j for (j, name) in enumerate(order))
+    wd, wc = collateralweights(model.bank)
+    @closure s -> begin
+        u = guess(min(s * horizon / previoushorizon, 1.)) .* scale
+        sᶜ = haskey(columns, "sᶜ") ? u[columns["sᶜ"]] : model.climate.sᶜ₀
+        λsᶜ = haskey(columns, "λsᶜ") ? u[columns["λsᶜ"]] : 0.
+        if haskey(columns, "b")
+            b, λb = u[columns["b"]], u[columns["λb"]]
+        else
+            b = wd * u[columns["vᵈ"]] + wc * u[columns["vᶜ"]]
+            weight = wd^2 + wc^2
+            λb = iszero(weight) ? 0. : (wd * u[columns["λvᵈ"]] + wc * u[columns["λvᶜ"]]) / weight
+        end
+        SA.SVector(u[columns["xᶜ"]], u[columns["q"]], b, sᶜ, u[columns["λxᶜ"]], u[columns["λq"]], λb, λsᶜ)
+    end
 end
 
 noncommittedfilename(model) = normpath(joinpath(@__DIR__, "..", "..", "data", "noncommitted", "noncommitted-" * modelhash(model) * ".jld2"))
