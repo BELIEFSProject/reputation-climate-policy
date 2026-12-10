@@ -1,4 +1,4 @@
-function parameterargumentsettings()
+function calibrationargumentsettings()
     settings = ArgParse.ArgParseSettings(description="Select a calibration and override individual parameters.")
     aliases = Dict(
         :taxfactor => ["--taxfactor"],
@@ -46,6 +46,13 @@ function parameterargumentsettings()
             arg_type = Float64
             dest_name = "preferredtax"
             help = "Tax target in USD/tCO2e; --tax-target instead uses model units."
+    end
+    settings
+end
+
+function parameterargumentsettings()
+    settings = calibrationargumentsettings()
+    ArgParse.@add_arg_table! settings begin
         "--source"
             arg_type = String
             help = "Saved input and its calibration (initial guess only for committed solves); otherwise use the exact parameter-hash filename."
@@ -58,16 +65,14 @@ function parameterargumentsettings()
         "--seed"
             arg_type = UInt64
             help = "Simulation random seed."
-        "--deadline-year"
-            arg_type = Int
-            dest_name = "deadlineyear"
-            help = "Upper bound of the solved time interval in calendar years; defaults to 2190."
     end
     settings
 end
 
-function parseparameterarguments(args)
-    parsed = ArgParse.parse_args(args, parameterargumentsettings(); as_symbols=true)
+parseparameterarguments(args) = parseparameterarguments(args, parameterargumentsettings())
+
+function parseparameterarguments(args, settings)
+    parsed = ArgParse.parse_args(args, settings; as_symbols=true)
     filter!(pair -> last(pair) !== nothing, parsed)
 end
 

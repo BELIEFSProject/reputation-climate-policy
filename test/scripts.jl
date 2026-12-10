@@ -24,11 +24,24 @@ include("../src/solve/equilibrium.jl")
 include("../src/solve/model.jl")
 include("../src/solve/committed/equilibrium.jl")
 include("../src/solve/committed/ces.jl")
+include("../src/solve/announcement.jl")
 include("../src/solve/noncommitted/types.jl")
 include("../src/solve/noncommitted/equilibrium.jl")
 include("../src/simulate/markov.jl")
 include("../src/utils/arguments.jl")
 include("../src/utils/saving.jl")
+
+@testset "Model parameter tree" begin
+    c = Calibration()
+    model = GeneralEquilibriumModel(c, AdditiveEnergy(), CumulativeClimate(c))
+    tree = sprint(print, model)
+    @test tree == sprint(show, MIME"text/plain"(), model)
+    @test startswith(tree, "GeneralEquilibriumModel\n├─ household = ")
+    @test occursin("├─ energy = AdditiveEnergy", tree)
+    @test occursin("│  └─ sᶜ₀ = $(repr(c.sᶜ₀))", tree)
+    @test occursin("   └─ κτ = $(repr(c.κτ))", tree)
+    @test occursin("ζ = $(repr(c.ζ))", sprint(print, c))
+end
 
 @testset "Calibration arguments and result identity" begin
     original = Calibration()
@@ -58,9 +71,6 @@ include("../src/utils/saving.jl")
     @test modelhash(model) == modelhash(GeneralEquilibriumModel(Calibration(options)))
     @test modelhash(model) != modelhash(GeneralEquilibriumModel(original))
     @test basename(committedfilename(model)) == "committed-" * modelhash(model) * ".jld2"
-    @test scriptdatebounds(parseparameterarguments(String[])) == (startyear, defaultdeadlineyear)
-    @test scriptdatebounds(parseparameterarguments(["--deadline-year", "2100"])) == (2023, 2100)
-    @test_throws ArgumentError scriptdatebounds(parseparameterarguments(["--deadline-year", "2023"]))
 end
 
 @testset "Saved model formulations" begin
@@ -83,21 +93,25 @@ end
     end
 end
 
-@testset "Carbon coordinates and the common deadline in simulations" begin
+@testset "Hidden policy continues after the committed horizon" begin
     c = Calibration(:electricity)
     model = GeneralEquilibriumModel(c, EnergyAggregate(c), CumulativeClimate(c))
     s₀ = model.climate.sᶜ₀
     grid = CarbonGrid(range(-8., 8.; length=5), range(0.4, 2.5; length=7), range(s₀, s₀ + 10.; length=5))
-    parameters = CarbonMarkovParameters(model, grid, Base.Returns(0.4), Base.Returns(0.2), Base.Returns(0.001), Base.Returns(0.3), 37., Val(:noncommitted))
+    announcement = IssuanceAnnouncement([0., 0.35, 37.], [0.4, 0.45, 0.5])
+    tailgrid = CarbonGrid(grid.m, grid.xᶜ, range(s₀, s₀ + 100.; length=5))
+    tail = CarbonMarkovTail(tailgrid, Base.Returns(0.2), Base.Returns(0.001), Base.Returns(0.3))
+    parameters = CarbonMarkovParameters(model, grid, announcement, Base.Returns(0.2), Base.Returns(0.001), Base.Returns(0.3), 37., tail, Val(:noncommitted))
     state = MarkovState(0., first(grid.xᶜ), 20., 0., 0.)
     @test markovpoint(state, parameters, 30.)[3] ≈ s₀ + state.emissions / (1 + 30. * carbonspeed(model, grid))
     @test markovboundary(state, 30., parameters) > 0.
     before = markovallocation(state, parameters, 36.)
     after = markovallocation(state, parameters, 37.)
     @test before.allocation.e > 0.
-    @test after.allocation.e < 1e-12
-    @test after.τᶜ == after.τⁿᶜ
-    @test all(iszero, markovdiffusion(state, parameters, 37.))
+    @test after.allocation.e > 0.
+    @test after.τᶜ > after.τⁿᶜ
+    @test markovdiffusion(state, parameters, 37.).m > 0.
+    @test markovstops(parameters) == [0.35, 37.]
 end
 
 @testset "Conditional-type simulation and domain exit" begin

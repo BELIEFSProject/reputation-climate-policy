@@ -6,9 +6,9 @@ import CairoMakie
 import ColorSchemes
 import LaTeXStrings: @L_str
 
-# Supply the two saved simulation files, the initial year and the net-zero year.
-governmentfile, reputationfile, startyear, deadlineyear = ARGS
-start, deadline = parse.(Int, (startyear, deadlineyear))
+# Supply the two saved simulation files and the initial calendar year.
+governmentfile, reputationfile, startyear = ARGS
+start = parse(Int, startyear)
 figurefile = joinpath("figures", "simulations", first(splitext(basename(reputationfile))) * "-beliefs")
 outputs = (figurefile * ".png", figurefile * ".pdf")
 any(ispath, outputs) && error("Refusing to overwrite saved figures: $(figurefile).")
@@ -54,7 +54,7 @@ end
 
 CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=15, linewidth=2)
 figure = CairoMakie.Figure(size=(1120, 780))
-CairoMakie.Label(figure[0, 1:2], "Reputation with a net-zero deadline in $(deadline)"; fontsize=21)
+CairoMakie.Label(figure[0, 1:2], "Reputation by government type and initial belief"; fontsize=21)
 change = "Change from initial belief (percentage points)"
 ticks = range(start, last(dates); length=5)
 ticks = round.(Int, ticks)

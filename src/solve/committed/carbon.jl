@@ -183,8 +183,8 @@ end
 
 const CollateralState{T} = SA.SVector{8, T}
 
-function collateralallocation(model, xᶜ, q, b, sᶜ, a)
-    production, xᵈ, τ = clearenergy(model, xᶜ, b, pᵈ -> permitprice(a, pᵈ, model.dirty))
+function collateralallocation(model, xᶜ, q, b, sᶜ, a, smoothing=0.)
+    production, xᵈ, τ = clearenergy(model, xᶜ, b, pᵈ -> permitprice(a, pᵈ, model.dirty), smoothing)
     h = dirtyabatement(τ, xᵈ, model.dirty)
     collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, a, cleaninvestment(q, model.clean), h, sᶜ)
 end
@@ -221,22 +221,35 @@ function collateralhamiltonian(model, allocation, u::CollateralState)
     allocation.payoff - u[6] * allocation.pᶜ - u[7] * collateralprofit(model, allocation) + u[8] * allocation.e
 end
 
-"Sample issuance and refine sampled local peaks to diagnose gains across regimes."
-function collateralpolicygain(model, u::CollateralState, allocation, points)
+"Sample issuance and refine the sampled local peaks across regimes."
+function collateralpolicypeak(model, u::CollateralState, points)
     xᶜ, q, b, sᶜ = u
     untaxed = untaxedcollateralallocation(model, xᶜ, q, b, sᶜ)
     upper = model.dirty.η * untaxed.xᵈ
+    objectiveuntaxed = -collateralhamiltonian(model, untaxed, u)
+    iszero(upper) && return 0., -objectiveuntaxed
     objective = a -> -collateralhamiltonian(model, collateralallocation(model, xᶜ, q, b, sᶜ, a), u)
     grid = range(0., upper; length=points)
     values = map(objective, grid)
-    best = min(minimum(values), -collateralhamiltonian(model, untaxed, u))
+    best = minimum(values)
+    tol = 32eps(max(1., abs(best)))
+    issuance = grid[findfirst(value -> value <= best + tol, values)]
     for j in 2:(points - 1)
         if values[j] <= min(values[j - 1], values[j + 1])
             candidate = Optim.optimize(objective, grid[j - 1], grid[j + 1], Optim.Brent())
-            best = min(best, Optim.minimum(candidate))
+            a, value = Optim.minimizer(candidate), Optim.minimum(candidate)
+            if value < best - tol || (value <= best + tol && a < issuance)
+                issuance = a
+            end
+            best = min(best, value)
         end
     end
-    max(0., -best - collateralhamiltonian(model, allocation, u))
+    objectiveuntaxed < best - tol ? (upper, -objectiveuntaxed) : (issuance, -min(best, objectiveuntaxed))
+end
+
+function collateralpolicygain(model, u::CollateralState, allocation, points)
+    _, value = collateralpolicypeak(model, u, points)
+    max(0., value - collateralhamiltonian(model, allocation, u))
 end
 
 function collateralissuancederivative(a, (model, u))
@@ -255,10 +268,10 @@ function collateralpolicy(model, u::CollateralState)
     a = issuanceroot(derivative, issuancelower(model.energy, model.dirty, upper), upper)
     allocation = collateralallocation(model, xᶜ, q, b, sᶜ, a)
     abated = collateralallocation(model, xᶜ, q, b, sᶜ, 0.)
-    if collateralhamiltonian(model, abated, u) > collateralhamiltonian(model, allocation, u)
+    if collateralhamiltonian(model, abated, u) >= collateralhamiltonian(model, allocation, u)
         allocation = abated
     end
-    if collateralhamiltonian(model, untaxed, u) >= collateralhamiltonian(model, allocation, u)
+    if collateralhamiltonian(model, untaxed, u) > collateralhamiltonian(model, allocation, u)
         allocation = untaxed
     end
     allocation, collateralderivatives(model, allocation, sᶜ)...
@@ -301,21 +314,6 @@ function collateraltail(parameters::CollateralCommittedParameters, u::Collateral
     allocation, value, allocation.y * ∂s, constraint, ∂constraint, ∂value, ∂τ, ∂e
 end
 
-function collateraltail(parameters::CollateralCommittedParameters, u::CollateralState, ::ZeroIssuanceTail)
-    model = parameters.model
-    xᶜ, q, b, sᶜ = u
-    allocation = collateralallocation(model, xᶜ, min(q, model.clean.c), b, sᶜ, 0.)
-    isfinite(allocation.τ) || error("Zero issuance requires a finite levy in the stationary continuation. Enable direct abatement or use free terminal issuance.")
-    ∂g, ∂p, ∂π, _ = collateralderivatives(model, allocation, sᶜ)
-    r = model.household.r
-    ∂Π = collateralprofitgradient(model, allocation, ∂p, ∂π)
-    constraint = b - collateralprofit(model, allocation) / r
-    ∂constraint = SA.SVector(-∂Π[1] / r, 1 - ∂Π[2] / r, 0.)
-    ∂price = SA.SVector(∂p[1], ∂p[2], -r)
-    ∂value = SA.SVector(∂g[1], ∂g[2], 0.) / r
-    ∂s = -allocation.y * last(damages(allocation.e, sᶜ, model.climate)) / r
-    allocation, allocation.payoff / r, ∂s, constraint, ∂constraint, ∂value, ∂price
-end
 
 collateraltail(parameters::CollateralCommittedParameters, u::CollateralState) = collateraltail(parameters, u, parameters.tail)
 
@@ -335,14 +333,6 @@ function terminalboundary(u::CollateralState, parameters::CollateralCommittedPar
     SA.SVector(constraint / scale[3], hypot(investmentgap, ψi) - investmentgap - ψi, hypot(policygap, ψa) - policygap - ψa, (u[8] - ∂s) / scale[8])
 end
 
-function terminalboundary(u::CollateralState, parameters::CollateralCommittedParameters, scale, ::ZeroIssuanceTail)
-    allocation, _, ∂s, constraint, ∂constraint, ∂value, ∂price = collateraltail(parameters, u)
-    λ = SA.SVector(u[5], u[7], u[6])
-    multipliers = hcat(∂constraint, ∂price, SA.SVector(0., 0., -1.)) \ (λ - ∂value)
-    r = parameters.model.household.r
-    gap, ψi = (parameters.model.clean.c - u[2]) / scale[2], multipliers[3] / scale[6]
-    SA.SVector(constraint / scale[3], (allocation.pᶜ - r * u[2]) / (r * scale[2]), hypot(gap, ψi) - gap - ψi, (u[8] - ∂s) / scale[8])
-end
 
 terminalboundary(u::CollateralState, parameters::AbstractCollateralCommittedParameters) = terminalboundary(u, parameters, one.(u))
 
@@ -404,7 +394,6 @@ privatedriftvariables(::AbstractCollateralCommittedParameters) = 1:3
 horizonconverged(::CollateralCommittedParameters, change, drift, tolerance) = change <= tolerance
 
 taillabel(::FreeIssuanceTail) = "Optimised constant issuance"
-taillabel(::ZeroIssuanceTail) = "Zero issuance imposed"
 
 function savecommittedtail!(file, terminal, parameters::CollateralCommittedParameters)
     file["problem/tailquadrature/nodes"] = parameters.nodes

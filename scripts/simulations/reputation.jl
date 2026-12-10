@@ -31,6 +31,7 @@ includet("../../src/solve/committed/equilibrium.jl")
 includet("../../src/solve/committed/ces.jl")
 includet("../../src/solve/noncommitted/types.jl")
 includet("../../src/solve/noncommitted/equilibrium.jl")
+includet("../../src/solve/announcement.jl")
 includet("../../src/simulate/markov.jl")
 includet("../../src/utils/saving.jl")
 includet("../../src/utils/arguments.jl")
@@ -40,14 +41,14 @@ includet("../../src/utils/arguments.jl")
 options = parseparameterarguments(ARGS)
 calibration = Calibration(options)
 source = markovsource(options, calibration)
-parameters, t = loadmarkov(source, Val(:noncommitted))
+parameters, horizon = loadmarkov(source, Val(:noncommitted))
 model = parameters.model
 
 ## Simulate
 priors = (0.1, 0.5, 0.9)
 x₀ = model isa CumulativeModel ? first(parameters.grid.xᶜ) : model.dirty.kᵈ * calibration.initialcleanratio
 initialstates = [MarkovState(log(φ / (1 - φ)), x₀, 0., 0., 0.) for φ in priors]
-horizon = last(t)
+tstops = markovstops(parameters)
 times = 0.:horizon
 trajectories = get(options, :trajectories, 100)
 seed = get(options, :seed, UInt64(11148705))
@@ -55,7 +56,7 @@ dt = get(options, :dt, 0.1)
 callback = DE.ContinuousCallback(markovboundary, DE.terminate!; save_positions=(false, true))
 problem = DE.SDEProblem(markovdrift, markovdiffusion, first(initialstates), (0., horizon), parameters)
 ensemble = DE.EnsembleProblem(problem; prob_func=(problem, context) -> DE.remake(problem; u0=initialstates[mod1(context.sim_id, length(priors))]), safetycopy=false)
-paths = DE.solve(ensemble, SDE.EM(), DE.EnsembleThreads(); trajectories=trajectories * length(priors), seed, dt, adaptive=false, saveat=times, save_everystep=false, callback)
+paths = DE.solve(ensemble, SDE.EM(), DE.EnsembleThreads(); trajectories=trajectories * length(priors), seed, dt, adaptive=false, saveat=times, tstops, save_everystep=false, callback)
 
 ## Diagnostics
 all(path -> SciMLBase.successful_retcode(path), paths.u) || error("Failed reputation simulation.")

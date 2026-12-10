@@ -9,7 +9,6 @@ struct CommittedParameters{M, T} <: AbstractCommittedParameters
 end
 
 struct FreeIssuanceTail end
-struct ZeroIssuanceTail end
 
 abstract type AbstractCollateralCommittedParameters <: AbstractCommittedParameters end
 

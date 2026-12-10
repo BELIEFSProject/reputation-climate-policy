@@ -23,6 +23,24 @@ struct GeneralEquilibriumModel{H <: AbstractHousehold, F <: AbstractFirm, E <: A
     government::G
 end
 
+const ModelParameters = Union{AbstractModel, Calibration, AbstractHousehold, AbstractFirm, AbstractEnergyAggregate, AbstractDirtyEnergy, AbstractCleanEnergy, AbstractClimate, AbstractBank, Signal, AbstractGovernment}
+
+Base.show(io::IO, object::ModelParameters) = showmodel(io, object, "")
+Base.show(io::IO, ::MIME"text/plain", object::ModelParameters) = show(io, object)
+
+showmodel(io, value, _) = show(io, value)
+
+function showmodel(io, object::ModelParameters, indent)
+    type = typeof(object)
+    fields = fieldnames(type)
+    print(io, nameof(type))
+    for (j, name) in enumerate(fields)
+        lastfield = j == length(fields)
+        print(io, '\n', indent, lastfield ? "└─ " : "├─ ", name, " = ")
+        showmodel(io, getfield(object, name), indent * (lastfield ? "   " : "│  "))
+    end
+end
+
 "Select the climate formulation through model dispatch."
 const FlowModel = GeneralEquilibriumModel{H, F, E, D, CN, C} where {H, F, E, D, CN, C <: Climate}
 const CumulativeModel = GeneralEquilibriumModel{H, F, E, D, CN, C} where {H, F, E, D, CN, C <: CumulativeClimate}

@@ -32,7 +32,6 @@ include("../src/solve/committed/equilibrium.jl")
 include("../src/solve/committed/ces.jl")
 include("../src/solve/committed/dynamics.jl")
 include("../src/solve/committed/carbon.jl")
-include("../src/solve/committed/netzero.jl")
 include("../src/solve/committed/solve.jl")
 include("../src/solve/committed/diagnostics.jl")
 include("../src/solve/noclimate/dynamics.jl")
@@ -59,31 +58,3 @@ path, origin, steady = solvenopolicy(model, xᶜ₀)
 @test path(origin)[1] ≈ xᶜ₀ atol=1e-9
 @test maximum(abs, dynamics(steady, model, 0.)) < 1e-10
 Printf.@printf("CES benchmark: xc %.8f → %.8f; q %.8f → %.8f; steady residual %.3e\n", path(origin)[1], steady[1], path(origin)[2], steady[2], maximum(abs, dynamics(steady, model, 0.)))
-
-## Fixed-date commitment with an investing zero-issuance continuation
-model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
-tail = NetZeroContinuation(solvenetzero(model, xᶜ₀, 1e-5)...)
-parameters = NetZeroCommittedParameters(model, xᶜ₀, tail)
-reference = committedstationary(model, 0., model.climate.sᶜ₀)
-scale = committedscale(parameters, reference)
-years = scriptdatebounds(options)
-start, deadline = years
-T = Float64(deadline - start)
-guess = haskey(options, :source) ? loadcollateralguess(options[:source], model, T) : committedguess(parameters, T)
-solution, meshchanges = solvecommitment(parameters, guess, scale, T, (21, 41, 81, 161))
-@test maximum(abs, solution.resid) <= 1e-8
-@test last(meshchanges) <= 1e-4
-@test committedfeasibility(solution, scale, model) <= 1e-6
-values, residuals = committedvaluation(solution, scale, parameters; tolerance=1e-6)
-carbon = committedcarbonbalance(solution, scale, parameters; tolerance=1e-6)
-@test maximum(abs, residuals) < 1e-3
-@test maximum(abs, carbon) < 1e-3
-terminal = SA.SVector{8}(solution(1.)) .* scale
-@test committedtailallocation(terminal, parameters).e == 0.
-mktempdir() do directory
-    filename = joinpath(directory, basename(deadlinefilename("committed", model, xᶜ₀, years)))
-    savecommitted(filename, solution, scale, model, values, residuals)
-    reload = loadcollateralguess(filename, model, T)
-    @test reload(0.) ≈ solution(0.) .* scale
-end
-@info "Converged fixed-deadline path" deadline residual=maximum(abs, solution.resid) meshchange=last(meshchanges) valuation=residuals carbon

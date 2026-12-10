@@ -19,40 +19,20 @@ function comparisonvalues(fields, model, allocation, a, τ, sᶜ)
     SA.SVector(values)
 end
 
-function comparisonpath(path, parameters::CarbonMarkovParameters, tail, fields, before, after)
+function comparisonpath(path, parameters::CarbonMarkovParameters, fields, dates)
     times, states = path
     policies = ntuple(j -> FI.linear_interp(times, view(states, j, :)), size(states, 1))
     state = t -> MarkovState(map(itp -> itp(t), policies)...)
-    model, T = parameters.model, parameters.deadline
-    transition = map(before) do t
+    model = parameters.model
+    map(dates) do t
         u = state(t)
         sᶜ = model.climate.sᶜ₀ + u.emissions
-        aᶜ = parameters.aᶜ(t)
-        if t < T
-            a = markovallocation(u, parameters, t)
-        else
-            # The last pre-deadline observation uses the left announcement and the matched private values.
-            (q, b, _), _, _ = netzeroterminal(model, tail, u.xᶜ, sᶜ)
-            a = noncommittedtaxallocation(model, logistic(u.m), u.xᶜ, q, b, sᶜ, aᶜ, zero(t))
-        end
+        a = markovallocation(u, parameters, t)
         # A zero levy admits surplus permits. Report the minimum issuance that supports the levy.
         xᵈ = dirtyoutput(a.allocation.pᵈ, a.τⁿᶜ, model.dirty)
         issuance = dirtyemissions(a.τⁿᶜ, xᵈ, model.dirty)
         comparisonvalues(fields, model, a.allocation, issuance, a.τⁿᶜ, sᶜ)
     end
-    isempty(after) && return transition, similar(transition, 0)
-
-    terminal = state(T)
-    sᶜ = model.climate.sᶜ₀ + terminal.emissions
-    horizon = last(after) - T
-    capacity = iszero(horizon) ? Base.Returns(terminal.xᶜ) : netzerocapacity(model, tail, terminal.xᶜ, horizon)
-    continuation = map(after) do t
-        xᶜ = capacity(t - T)
-        (q, b, _), _, _ = netzeroterminal(model, tail, xᶜ, sᶜ)
-        a = netzeroallocation(model, xᶜ, q, b, sᶜ)
-        comparisonvalues(fields, model, a, a.a, a.τ, sᶜ)
-    end
-    transition, continuation
 end
 
 struct ComparisonBand{V}
@@ -74,9 +54,9 @@ function comparisonband(paths)
     ComparisonBand(centre, centre .- margin, centre .+ margin)
 end
 
-function noncommittedcomparison(paths, parameters::CarbonMarkovParameters, tail, fields, before, after)
+function noncommittedcomparison(paths, parameters::CarbonMarkovParameters, fields, dates)
     values = threadedmap(paths) do path
-        comparisonpath(path, parameters, tail, fields, before, after)
+        comparisonpath(path, parameters, fields, dates)
     end
-    comparisonband(map(first, values)), comparisonband(map(last, values))
+    comparisonband(values)
 end

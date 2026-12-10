@@ -12,18 +12,18 @@ function energyallocation(model, xᵈ, xᶜ, b)
 end
 
 "A supplied dirty price determines dirty supply, composite energy and the energy–labour ratio directly."
-function priceallocation(pᵈ, (model, xᶜ, b, taxrule))
+function priceallocation(pᵈ, (model, xᶜ, b, taxrule), smoothing=0.)
     τ = taxrule(pᵈ)
     xᵈ = dirtyoutput(pᵈ, τ, model.dirty)
     x = energyaggregate(xᵈ, xᶜ, model.energy)
     p = pᵈ / first(energymarginals(xᵈ, xᶜ, model.energy))
     z = inputratio(p, x, model)
-    productionallocation(model, z, b), xᵈ, τ
+    collateralproduction(model, z, b, smoothing), xᵈ, τ
 end
 
-function dirtypriceresidual(pᵈ, parameters)
+function dirtypriceresidual(pᵈ, parameters, smoothing=0.)
     model, xᶜ, _, _ = parameters
-    production, xᵈ, _ = priceallocation(pᵈ, parameters)
+    production, xᵈ, _ = priceallocation(pᵈ, parameters, smoothing)
     production.x - energyaggregate(xᵈ, xᶜ, model.energy)
 end
 
@@ -37,14 +37,14 @@ function cesallocation(model, xᶜ, vᵈ, vᶜ, q, taxrule, sᶜ)
     committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, sᶜ)
 end
 
-function clearenergy(model, xᶜ, b, taxrule)
+function clearenergy(model, xᶜ, b, taxrule, smoothing=0.)
     parameters = (model, xᶜ, b, taxrule)
-    pᵈ = committedroot(Base.Fix2(dirtypriceresidual, parameters), model.dirty.γᵈ * model.dirty.kᵈ)
-    priceallocation(pᵈ, parameters)
+    pᵈ = committedroot(pᵈ -> dirtypriceresidual(pᵈ, parameters, smoothing), model.dirty.γᵈ * model.dirty.kᵈ)
+    priceallocation(pᵈ, parameters, smoothing)
 end
 
-function untaxedcollateralallocation(model, xᶜ, q, b, sᶜ)
-    production, xᵈ, τ = clearenergy(model, xᶜ, b, Base.Returns(zero(b)))
+function untaxedcollateralallocation(model, xᶜ, q, b, sᶜ, smoothing=0.)
+    production, xᵈ, τ = clearenergy(model, xᶜ, b, Base.Returns(zero(b)), smoothing)
     collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, model.dirty.η * model.dirty.kᵈ, cleaninvestment(q, model.clean), zero(xᵈ), sᶜ)
 end
 

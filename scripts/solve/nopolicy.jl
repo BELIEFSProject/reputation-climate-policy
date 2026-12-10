@@ -6,6 +6,7 @@ import SHA
 import Roots
 import JLD2
 import StaticArrays as SA
+import FastInterpolations as FI
 import LinearAlgebra as LA
 import SciMLBase
 import OrdinaryDiffEq as ODE
@@ -24,43 +25,36 @@ includet("../../src/solve/equilibrium.jl")
 includet("../../src/solve/model.jl")
 includet("../../src/solve/committed/equilibrium.jl")
 includet("../../src/solve/committed/ces.jl")
-includet("../../src/solve/nopolicy/solve.jl")
+includet("../../src/solve/committed/dynamics.jl")
+includet("../../src/solve/committed/carbon.jl")
+includet("../../src/solve/committed/issuance.jl")
 includet("../../src/utils/threading.jl")
 includet("../../src/utils/saving.jl")
 includet("../../src/utils/arguments.jl")
 
-options = parseparameterarguments(ARGS)
+options = parseparameterarguments(ARGS, calibrationargumentsettings())
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
-benchmarkmodel = GeneralEquilibriumModel(calibration, model.energy, Climate(0.))
 xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
-years = scriptdatebounds(options)
-filename = deadlinefilename("nopolicy", model, xᶜ₀, years)
+filename = nopolicyfilename(model, xᶜ₀)
 ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
 
 ## Solve
-trace, origin, steady = solvenopolicy(benchmarkmodel, xᶜ₀)
-state = t -> origin + t < 0. ? SA.SVector{4}(trace(origin + t)) : steady
-allocation = (u, sᶜ) -> begin
-    xᶜ, q, vᵈ, vᶜ = u
-    untaxedcollateralallocation(model, xᶜ, q, collateral(model.bank, vᵈ, vᶜ), sᶜ)
-end
-carbonproblem = SciMLBase.ODEProblem((sᶜ, p, t) -> allocation(state(t), sᶜ).e, model.climate.sᶜ₀, (0., comparisonhorizon))
-carbonpath = ODE.solve(carbonproblem, ODE.Tsit5(); abstol=1e-9, reltol=1e-9)
-SciMLBase.successful_retcode(carbonpath) || error("No-policy carbon balance failed. Return code: $(carbonpath.retcode).")
+a = model.dirty.η * model.dirty.kᵈ
+tail = issuancecontinuation(model, a, xᶜ₀)
+path = issuancepath(model, tail, xᶜ₀, model.climate.sᶜ₀)
 
 ## Save
-times = 0.:0.25:comparisonhorizon
-carbon = map(carbonpath, times)
-states = map(state, times)
-allocations = threadedmap(j -> allocation(states[j], carbon[j]), eachindex(states))
+times = 0.:0.25:max(comparisonhorizon, 14 / model.household.r)
+states = map(path, times)
+allocations = threadedmap(u -> issuanceallocation(model, u, a), states)
 mkpath(dirname(filename))
 JLD2.jldopen(filename, "w") do file
     file["problem/parameterhash"] = modelhash(model)
-    file["problem/startyear"] = first(years)
+    file["problem/startyear"] = startyear
     file["problem/xᶜ₀"] = xᶜ₀
-    file["solution/steady"] = collect(steady)
-    saveallocationpath!(file, "solution/path", times, allocations, carbon)
+    file["solution/order"] = ["xᶜ", "q", "b", "sᶜ"]
+    saveallocationpath!(file, "solution/path", times, allocations, map(last, states))
     saveprimitives!(file, model)
 end
-@info "Saved no-policy benchmark" filename stationarycapacity=steady[1] threads=Threads.nthreads()
+@info "Saved no-policy benchmark" filename stationarycapacity=max(xᶜ₀, tail.steady[1]) threads=Threads.nthreads()

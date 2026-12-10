@@ -17,8 +17,6 @@ function committedfeasibility(solution, scale, model, parameters::AbstractCommit
     violation
 end
 
-terminalinvestmentgap(q, c, tail) = q - c
-
 function committedfeasibility(solution, scale, model, parameters::AbstractCollateralCommittedParameters)
     violation = 0.
     previous = parameters.xᶜ₀
@@ -29,7 +27,7 @@ function committedfeasibility(solution, scale, model, parameters::AbstractCollat
     end
     terminal = SA.SVector{8}(solution(1.)) .* scale
     tail = committedtailallocation(terminal, parameters)
-    max(violation, terminalinvestmentgap(terminal[2], model.clean.c, parameters.tail) / scale[2], -tail.a / (model.dirty.η * model.dirty.kᵈ), -tail.τ, -tail.h, tail.h - model.dirty.η * tail.xᵈ, tail.xᵈ - model.dirty.kᵈ)
+    max(violation, (terminal[2] - model.clean.c) / scale[2], -tail.a / (model.dirty.η * model.dirty.kᵈ), -tail.τ, -tail.h, tail.h - model.dirty.η * tail.xᵈ, tail.xᵈ - model.dirty.kᵈ)
 end
 
 function committedcashflows(s, (solution, scale, model))

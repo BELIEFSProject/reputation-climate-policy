@@ -46,8 +46,14 @@ function allocationbelief(grid::AbstractLogitGrid, i)
     belief(grid, i)
 end
 
+"Stationary policy and values in physical carbon coordinates."
+struct CarbonNonCommittedTail{G,V}
+    grid::G
+    values::V
+end
+
 "Physical columns (q,b,u,τⁿᶜ/τᶜ) at each calendar date, with m varying fastest."
-struct CarbonNonCommittedTransition{M,G,TT,A,V,S,R,D,I}
+struct CarbonNonCommittedTransition{M,G,TT,A,V,S,R,D,I,P,T}
     model::M
     grid::G
     t::TT
@@ -58,6 +64,8 @@ struct CarbonNonCommittedTransition{M,G,TT,A,V,S,R,D,I}
     gain::D
     upperinvestment::D
     iterations::I
+    tail::P
+    tailerror::T
 end
 
 struct NonCommittedAllocation{T, A}

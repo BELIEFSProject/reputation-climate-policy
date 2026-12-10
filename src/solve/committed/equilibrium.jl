@@ -109,20 +109,28 @@ end
 
 productionallocation(model, z, vᵈ, vᶜ) = productionallocation(model, z, collateral(model.bank, vᵈ, vᶜ))
 
-function productionallocation(model, z, b)
+productionallocation(model, z, b) = collateralproduction(model, z, b, 0.)
+
+function collateralproduction(model, z, b, smoothing)
     @unpack household, firm, bank = model
     ϕ = inversefrisch(household)
     L̄ = lendinglimit(b, bank)
     constrained = constrainedlabour(z, L̄, household, firm, bank.δᴸ)
     unconstrained = unconstrainedlabour(z, household, firm, household.r, bank.δᴸ)
-    n = min(constrained, unconstrained)
     share = firm.α * z^firm.ρ / f(z, firm)
-    if constrained < unconstrained
-        nz = -firm.ρ * share * n / ((1 + ϕ) * z)
-        nb = n / ((1 + ϕ) * bank.κₗ * L̄)
+    constrainedz = -firm.ρ * share * constrained / ((1 + ϕ) * z)
+    unconstrainedz = (1 - firm.ρ) * share * unconstrained / (ϕ * z)
+    constrainedb = constrained / ((1 + ϕ) * bank.κₗ * L̄)
+    gap = unconstrained - constrained
+    if abs(gap) < smoothing
+        # A smooth minimum near credit clearing. Outside this interval the allocation is exact.
+        n = (constrained + unconstrained - (gap^2 + smoothing^2) / (2smoothing)) / 2
+        weight = (1 + gap / smoothing) / 2
+        nz, nb = weight * constrainedz + (1 - weight) * unconstrainedz, weight * constrainedb
+    elseif gap > 0.
+        n, nz, nb = constrained, constrainedz, constrainedb
     else
-        nz = (1 - firm.ρ) * share * n / (ϕ * z)
-        nb = zero(n)
+        n, nz, nb = unconstrained, unconstrainedz, zero(unconstrained)
     end
     p = energyprice(z, n, household, firm)
     output = y(n, z, firm)
@@ -192,9 +200,9 @@ function collateralderivatives(model, allocation::CollateralAllocation, sᶜ)
 end
 
 "Payoff, clean price, dirty profit and emissions derivatives in (xᶜ,b,a)."
-function collateralderivatives(model, allocation, b, responses::Tuple, sᶜ)
+function collateralderivatives(model, allocation, b, responses::Tuple, sᶜ, smoothing=0.)
     @unpack household, dirty = model
-    production = productionallocation(model, allocation.z, b)
+    production = collateralproduction(model, allocation.z, b, smoothing)
     χ, issuancesupply, τp, τa = responses
     gᵈ, gᶜ = energymarginals(allocation.xᵈ, allocation.xᶜ, model.energy)
     hessian = energyhessian(allocation.xᵈ, allocation.xᶜ, model.energy)

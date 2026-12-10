@@ -9,6 +9,7 @@ import FastGaussQuadrature
 import FastInterpolations as FI
 import StaticArrays as SA
 import LinearAlgebra as LA
+import NLopt
 import SparseArrays
 import ADTypes
 import SciMLBase
@@ -32,7 +33,9 @@ include("../src/solve/committed/equilibrium.jl")
 include("../src/solve/committed/ces.jl")
 include("../src/solve/committed/dynamics.jl")
 include("../src/solve/committed/carbon.jl")
-include("../src/solve/committed/netzero.jl")
+include("../src/solve/committed/issuance.jl")
+include("../src/solve/committed/collocation.jl")
+include("../src/solve/announcement.jl")
 include("../src/solve/committed/solve.jl")
 include("../src/solve/committed/diagnostics.jl")
 include("../src/solve/noncommitted/types.jl")
@@ -54,6 +57,60 @@ include("../src/utils/saving.jl")
     derivative = (d(100. + 1e-4, climate) - d(100. - 1e-4, climate)) / 2e-4
     @test last(damages(0.5, 100., climate)) ≈ derivative rtol=1e-7
     @test damages(0.5, 100., Climate(0.08)) == (0.04, 0.08, 0.)
+end
+
+@testset "Commitment with free continuation issuance" begin
+    c = Calibration(:baldwin)
+    model = GeneralEquilibriumModel(c, EnergyAggregate(c), CumulativeClimate(c))
+    xᶜ₀, sᶜ₀ = c.kᵈ * c.initialcleanratio, c.sᶜ₀
+    a = c.η * c.kᵈ
+    nodes, weights = FastGaussQuadrature.gausslaguerre(48)
+    reference = issuancereference(model, a)
+    parameters = CommitmentParameters(model, xᶜ₀, nodes, weights, reference)
+    fixed = issuancecontinuation(model, 0.6a, xᶜ₀ / 2)
+    path = issuancepath(model, fixed, xᶜ₀, sᶜ₀)
+    regulated = issuanceallocation(model, path(25.), 0.6a)
+    @test regulated.e ≈ 0.6a atol=1e-9
+    @test path(25.)[4] - sᶜ₀ ≈ 25 * regulated.e atol=1e-7
+    @test minimumissuance(model, fixed, xᶜ₀, sᶜ₀) ≈ 0.6a
+
+    xᶜ = 2 * reference.xᶜ
+    slack = issuancecontinuation(model, a, xᶜ, reference)
+    inherited = issuancepath(model, slack, xᶜ, sᶜ₀)(0.)
+    minimum = minimumissuance(model, slack, xᶜ, sᶜ₀)
+    @test 0. < minimum < a
+    @test minimum == issuanceallocation(model, inherited, a).e
+    @test issuanceallocation(model, inherited, minimum).τ ≈ 0. atol=1e-10
+    c₀ = Calibration(:baldwin; η=0.)
+    model₀ = GeneralEquilibriumModel(c₀, EnergyAggregate(c₀), CumulativeClimate(c₀))
+    reference₀ = issuancereference(model₀, a)
+    xᶜ = 2 * reference₀.xᶜ
+    slack₀ = issuancecontinuation(model₀, a, xᶜ, reference₀)
+    state₀ = issuancepath(model₀, slack₀, xᶜ, sᶜ₀)(0.)
+    @test minimumissuance(model₀, slack₀, xᶜ, sᶜ₀) == 0.
+    @test first(collateralpolicypeak(model₀, SA.SVector(state₀..., 0., 0., 0., 0.), 17)) == 0.
+    parameters₀ = CommitmentParameters(model₀, xᶜ, nodes, weights, reference₀)
+    solution₀ = solvecommitment(parameters₀, 0.:4.:8.)
+    @test solution₀.tail.a == 0.
+    @test all(cell -> cell.low.a == cell.high.a == 0., solution₀.cells)
+
+    solution = solvecommitment(parameters, 0.:4.:40.)
+    diagnostics = commitmentdiagnostics(parameters, solution)
+    time = commitmentmesh(40., 4., 2., 12.)
+    @test time == vcat(0.:2.:16., 20.:4.:40.)
+    refined = solvecommitment(parameters, time, solution)
+    @test commitmentconverged(refined, 1e-7)
+    @test abs(commitmentdiagnostics(parameters, refined)[2]) <= 1e-6
+    mktempdir() do directory
+        filename = joinpath(directory, basename(committedfilename(model, xᶜ₀)))
+        savecommitment(filename, parameters, solution, diagnostics, Tuple{Float64,Float64}[], Tuple{Float64,Float64}[], 37.)
+        JLD2.jldopen(filename, "r") do file
+            @test first(file["solution/tail/path/q"]) ≈ solution.states[2, end] atol=1e-6
+            @test first(file["solution/tail/path/b"]) ≈ solution.states[3, end] atol=1e-7
+            @test last(file["solution/tail/path/xᶜ"]) > solution.states[1, end]
+            @test last(file["solution/tail/path/sᶜ"]) > first(file["solution/tail/path/sᶜ"])
+        end
+    end
 end
 
 @testset "Reduced collateral and free initial valuations" begin
@@ -92,63 +149,31 @@ end
         observed = (terminalvalue(right, parameters) - terminalvalue(left, parameters)) / (2step)
         @test observed ≈ (j == 4 ? ∂s : ∂value[j]) rtol=5e-4 atol=1e-6
     end
-    zero = CollateralCommittedParameters(model, xᶜ₀, nodes, weights, ZeroIssuanceTail())
-    a₀ = committedtailallocation(terminal, zero)
-    @test abs(a₀.e) < 1e-8
-    @test terminalvalue(terminal, zero) ≈ a₀.payoff / model.household.r
 end
 
-@testset "Fixed net-zero date with continued clean investment" begin
+@testset "Non-committed carbon continuation and transition" begin
     calibration = Calibration(:electricity)
     model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
-    xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
-    steady, capacities, values, slopes = solvenetzero(model, xᶜ₀, 1e-5)
-    tail = NetZeroContinuation(steady, capacities, values, slopes)
-    parameters = NetZeroCommittedParameters(model, xᶜ₀, tail)
-    xᶜ, sᶜ = 0.75 * steady[1], model.climate.sᶜ₀
-    (q, b, V), (∂q, ∂b, ∂V), ∂sᶜ = netzeroterminal(model, tail, xᶜ, sᶜ)
-    λq, λb = 0.02, 0.03
-    u = SA.SVector(xᶜ, q, b, sᶜ, ∂V - λq * ∂q - λb * ∂b, λq, λb, ∂sᶜ)
-    a = committedtailallocation(u, parameters)
-    @test a.a == a.e == 0.
-    @test q > model.clean.c
-    @test a.investment > 0.
-    @test maximum(abs, terminalboundary(u, parameters)) < 1e-10
-    @test abs(∂q * a.investment - (model.household.r * q - a.pᶜ)) < 1e-6
-    @test abs(∂b * a.investment - (model.household.r * b - collateralprofit(model, a))) < 1e-6
-    @test abs(∂V * a.investment - (model.household.r * V - a.payoff)) < 1e-6
-    @test terminalinvestmentgap(q, model.clean.c, tail) == 0.
-    @test committedterminalvaluations(u, parameters) ≈ SA.SVector(q, b, V)
-
-    @testset "Non-committed carbon transition" begin
-        m = range(-6., 6.; length=7)
-        capacity = range(xᶜ₀, 1.15 * steady[1]; length=7)
-        stock = range(sᶜ, sᶜ + 10.; length=5)
-        grid = CarbonGrid(m, capacity, stock)
-        times = 0.:1.:4.
-        solution = solvenoncommitted(model, Base.Returns(0.4), grid, times, tail; verbose=false)
-        @test maximum(solution.residuals) <= 1e-7
-        @test maximum(solution.gain) < 1e-12
-        @test maximum(solution.upperinvestment) == 0.
-        @test solution.aᶜ[end] == 0.
-        @test all(==(1.), view(solution.values, :, 4, length(times)))
-        carbon, velocity = carboncoordinates(model, grid, last(times))
-        @test first(carbon) == sᶜ
-        @test last(velocity) ≈ model.dirty.η * model.dirty.kᵈ
-        @test last(carbon) ≈ last(stock) + last(times) * last(velocity)
-        indices = LinearIndices(size(grid))
-        terminal = first(netzeroterminal(model, tail, first(capacity), first(carbon)))
-        @test solution.values[indices[1, 1, 1], 1:3, end] ≈ terminal
-        @test solution.values[indices[end, 1, 1], 1:3, end] ≈ terminal
-        @test solution.values[indices[4, 1, 1], 1, 1] > model.clean.c
-        for i in (1, 4, 7)
-            q, b, _, ratio = solution.values[indices[i, 1, 1], :, 1]
-            φ = allocationbelief(grid, i)
-            a = noncommittedtaxallocation(model, φ, xᶜ₀, q, b, sᶜ, 0.4, ratio)
-            @test a.allocation.τ ≈ φ * a.τᶜ + (1 - φ) * a.τⁿᶜ
-            @test a.allocation.x ≈ energyaggregate(a.allocation.xᵈ, xᶜ₀, model.energy)
-        end
-    end
+    xᶜ₀, sᶜ₀ = calibration.kᵈ * calibration.initialcleanratio, model.climate.sᶜ₀
+    a = 0.6
+    reference = issuancereference(model, model.dirty.η * model.dirty.kᵈ)
+    nodes, weights = FastGaussQuadrature.gausslaguerre(48)
+    grid = CarbonGrid(range(-6., 6.; length=7), range(xᶜ₀, 1.15 * reference.xᶜ; length=7), range(sᶜ₀, sᶜ₀ + 10.; length=5))
+    announcement = IssuanceAnnouncement([0., 1.5, 4.], [0.7, 0.65, a])
+    times = announcementmesh(announcement, 1.)
+    solution = solvenoncommitted(model, announcement, grid, times, nodes, weights; verbose=false)
+    @test 1.5 in times
+    @test maximum(solution.residuals) <= 1e-7
+    @test maximum(solution.gain) < 1e-12
+    @test maximum(solution.upperinvestment) <= 1e-7
+    @test solution.tailerror <= 5e-5
+    i = LinearIndices(size(grid))[4, 1, 1]
+    q, b, _, ratio = solution.values[i, :, end]
+    allocation = noncommittedtaxallocation(model, 0.5, xᶜ₀, q, b, sᶜ₀, solution.aᶜ[end], ratio)
+    @test allocation.τᶜ > allocation.τⁿᶜ
+    @test allocation.allocation.e > 0.
+    @test allocation.allocation.τ ≈ 0.5 * (allocation.τᶜ + allocation.τⁿᶜ)
+    @test first(carboncoordinates(model, grid, last(times))[1]) == sᶜ₀
 end
 
 @testset "Electricity reference units and static targets" begin

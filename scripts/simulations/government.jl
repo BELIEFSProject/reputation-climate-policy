@@ -30,6 +30,7 @@ includet("../../src/solve/committed/equilibrium.jl")
 includet("../../src/solve/committed/ces.jl")
 includet("../../src/solve/noncommitted/types.jl")
 includet("../../src/solve/noncommitted/equilibrium.jl")
+includet("../../src/solve/announcement.jl")
 includet("../../src/simulate/markov.jl")
 includet("../../src/utils/saving.jl")
 includet("../../src/utils/arguments.jl")
@@ -39,7 +40,7 @@ includet("../../src/utils/arguments.jl")
 options = parseparameterarguments(ARGS)
 calibration = Calibration(options)
 source = markovsource(options, calibration)
-noncommitted, t = loadmarkov(source, Val(:noncommitted))
+noncommitted, horizon = loadmarkov(source, Val(:noncommitted))
 committed = markovparameters(noncommitted, Val(:committed))
 model = noncommitted.model
 
@@ -47,7 +48,7 @@ model = noncommitted.model
 φ₀ = 0.9
 x₀ = model isa CumulativeModel ? first(noncommitted.grid.xᶜ) : model.dirty.kᵈ * calibration.initialcleanratio
 initialstate = MarkovState(log(φ₀ / (1 - φ₀)), x₀, 0., 0., 0.)
-horizon = last(t)
+tstops = markovstops(noncommitted)
 times = 0.:1.:horizon
 trajectories = get(options, :trajectories, 1_000)
 seed = get(options, :seed, UInt64(20261202))
@@ -57,8 +58,8 @@ ncproblem = DE.SDEProblem(markovdrift, markovdiffusion, initialstate, (0., horiz
 cproblem = DE.SDEProblem(markovdrift, markovdiffusion, initialstate, (0., horizon), committed)
 ncensemble = DE.EnsembleProblem(ncproblem)
 censemble = DE.EnsembleProblem(cproblem)
-ncpaths = DE.solve(ncensemble, SDE.EM(), DE.EnsembleThreads(); trajectories, seed, dt, adaptive=false, saveat=times, save_everystep=false, callback)
-cpaths = DE.solve(censemble, SDE.EM(), DE.EnsembleThreads(); trajectories, seed, dt, adaptive=false, saveat=times, save_everystep=false, callback)
+ncpaths = DE.solve(ncensemble, SDE.EM(), DE.EnsembleThreads(); trajectories, seed, dt, adaptive=false, saveat=times, tstops, save_everystep=false, callback)
+cpaths = DE.solve(censemble, SDE.EM(), DE.EnsembleThreads(); trajectories, seed, dt, adaptive=false, saveat=times, tstops, save_everystep=false, callback)
 ensembles = (ncpaths, cpaths)
 names = ("noncommitted", "committed")
 
