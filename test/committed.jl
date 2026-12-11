@@ -4,6 +4,7 @@ import SHA
 import Dates
 import JLD2
 import Roots
+import FastGaussQuadrature
 import Optim
 import StaticArrays as SA
 import SciMLBase
@@ -26,6 +27,7 @@ include("../src/agents/banking.jl")
 include("../src/agents/government.jl")
 include("../src/solve/equilibrium.jl")
 include("../src/solve/model.jl")
+include("../src/utils.jl")
 include("../src/solve/committed/equilibrium.jl")
 include("../src/solve/committed/ces.jl")
 include("../src/solve/committed/dynamics.jl")
@@ -41,7 +43,7 @@ include("../src/utils/arguments.jl")
     @test model.household.r == calibration.r
     @test model.government.τ̄ ≈ 50 * calibration.taxfactor
     @test model.signal.σ == calibration.σ
-    @test model.climate.γ == calibration.γ
+    @test model.climate.γ == calibration.γᵀ
     model = GeneralEquilibriumModel(Calibration{Float32}(; A=2f0))
     @test model.household.r isa Float32
     @test model.firm.A == 2
@@ -244,7 +246,7 @@ end
 
 @testset "Zero-price permits and fixed issuance" begin
     model = GeneralEquilibriumModel(Calibration(; αᵉ=0.5, ρᵉ=1.0, κτ=0.0))
-    for issuance in (0.0, 0.2, 0.8, 1.0, 1.2)
+    for issuance in baldwinemissions .* (0.0, 0.2, 0.8, 1.0, 1.2)
         allocation = committedallocation(model, 0.8, 0.6, 3.0, 4.5, issuance)
         @test allocation.a == issuance
         @test allocation.x ≈ allocation.xᶜ + allocation.xᵈ
@@ -253,7 +255,7 @@ end
         @test allocation.τ ≈ permitprice(issuance, allocation.p, model.dirty)
     end
     untaxed = committedtaxallocation(model, 0.8, 0.6, 3.0, 4.5, 0.0)
-    excess = committedallocation(model, 0.8, 0.6, 3.0, 4.5, 1.2)
+    excess = committedallocation(model, 0.8, 0.6, 3.0, 4.5, 1.2 * baldwinemissions)
     @test excess.τ == 0
     @test excess.p ≈ untaxed.p
     @test excess.welfare ≈ untaxed.welfare

@@ -90,7 +90,7 @@ function terminalboundary!(residual, u, parameters::ScaledCommittedParameters)
     nothing
 end
 
-function committedscale(model::FlowModel, xᶜ₀, reference::CommittedAllocation)
+function committedscale(model::CumulativeModel, xᶜ₀, reference::CommittedAllocation)
     r, dirty, clean = model.household.r, model.dirty, model.clean
     xscale, qscale = max(xᶜ₀, dirty.kᵈ), clean.c
     vscale, vcscale = dirty.γᵈ * dirty.kᵈ^2 / (2r), qscale * xscale
@@ -102,7 +102,7 @@ end
 committedoption(t, (r, ξ, increase, s, horizon)) = exp(-r * t) * ξ / 2 * (2 * increase / horizon)^2 * (1 - s - t / horizon)^2
 
 "An explicit reference allocation supplies the initial path, including its terminal-value derivatives."
-function committedguess(model::FlowModel, xᶜ₀, reference::CommittedAllocation, horizon)
+function committedguess(model::CumulativeModel, xᶜ₀, reference::CommittedAllocation, horizon)
     ratio = (1 - model.bank.κᶜ) * model.bank.θᶜ / ((1 - model.bank.κᵈ) * model.bank.θ)
     initial = first(committedpolicy(model, xᶜ₀, reference.vᵈ, model.clean.c * xᶜ₀, reference.q, 0., 0., 0.))
     q = initial.pᶜ / model.household.r
@@ -132,14 +132,14 @@ function scaledguess(p, s, (guess, scale))
     SA.MVector(guess(s) ./ scale)
 end
 
-function solvecommitted(model::FlowModel, xᶜ₀, reference::CommittedAllocation, horizon; kwargs...)
+function solvecommitted(model::CumulativeModel, xᶜ₀, reference::CommittedAllocation, horizon; kwargs...)
     guess = committedguess(model, xᶜ₀, reference, horizon)
     scale = committedscale(model, xᶜ₀, reference)
     solvecommitted(model, xᶜ₀, guess, scale, horizon; kwargs...)
 end
 
 "Committed BVP with irreversible investment and stationary terminal complementarity."
-function solvecommitted(model::FlowModel, xᶜ₀, guess, scale::AbstractVector, horizon; nodes = 151, tolerance = 1e-8, maxiters = 80, verbose = true)
+function solvecommitted(model::CumulativeModel, xᶜ₀, guess, scale::AbstractVector, horizon; nodes = 151, tolerance = 1e-8, maxiters = 80, verbose = true)
     solvecommitted(CommittedParameters(model, xᶜ₀), guess, scale, horizon; nodes, tolerance, maxiters, verbose)
 end
 
@@ -220,13 +220,13 @@ function committeddrift(solution, scale)
     drift
 end
 
-function solvecommitted(model::FlowModel, xᶜ₀, reference::CommittedAllocation, horizon, step; kwargs...)
+function solvecommitted(model::CumulativeModel, xᶜ₀, reference::CommittedAllocation, horizon, step; kwargs...)
     scale = committedscale(model, xᶜ₀, reference)
     solvecommitted(model, xᶜ₀, committedguess(model, xᶜ₀, reference, horizon), scale, horizon, step; kwargs...)
 end
 
 "Extend the horizon until the earlier path and stationary tail converge, retaining calendar mesh resolution."
-function solvecommitted(model::FlowModel, xᶜ₀, guess, scale::AbstractVector, horizon, step; nodes = 11, continuationnodes = min(nodes, 5), tolerance = 1e-8, maxiters = 40, horizontolerance = 1e-4, horizonlimit = 600., minimumstep = 0.5, static = Threads.nthreads() > 1, verbose = true)
+function solvecommitted(model::CumulativeModel, xᶜ₀, guess, scale::AbstractVector, horizon, step; nodes = 11, continuationnodes = min(nodes, 5), tolerance = 1e-8, maxiters = 40, horizontolerance = 1e-4, horizonlimit = 600., minimumstep = 0.5, static = Threads.nthreads() > 1, verbose = true)
     solvecommitted(CommittedParameters(model, xᶜ₀), guess, scale, horizon, step; nodes, continuationnodes, tolerance, maxiters, horizontolerance, horizonlimit, minimumstep, static, verbose)
 end
 
@@ -276,7 +276,9 @@ function solvecommitted(parameters::AbstractCommittedParameters, guess, scale::A
                 refinementchange = committedchange(solution, refined, scale, 1.)
                 refinementdrift = committeddrift(refined, scale)
                 push!(history, CommittedHorizon(horizon, maximum(abs, refined.resid), refinementchange, refinementdrift, length(refined.t), refined.original.stats.nsteps))
-                verbose && @info "Committed mesh refinement" horizon nodes=length(refined.t) change=refinementchange
+                if verbose
+                    @info "Committed mesh refinement" horizon nodes=length(refined.t) change=refinementchange
+                end
                 if refinementchange <= horizontolerance
                     return refined, scale, history
                 end

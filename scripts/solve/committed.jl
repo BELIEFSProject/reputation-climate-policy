@@ -28,6 +28,7 @@ includet("../../src/agents/banking.jl")
 includet("../../src/agents/government.jl")
 includet("../../src/solve/equilibrium.jl")
 includet("../../src/solve/model.jl")
+includet("../../src/utils.jl")
 includet("../../src/solve/committed/equilibrium.jl")
 includet("../../src/solve/committed/ces.jl")
 includet("../../src/solve/committed/dynamics.jl")
@@ -42,19 +43,19 @@ options = parseparameterarguments(ARGS, calibrationargumentsettings())
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
 xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
-nodes, weights = FastGaussQuadrature.gausslaguerre(48)
-reference = issuancereference(model, model.dirty.η * model.dirty.kᵈ)
-parameters = CommitmentParameters(model, xᶜ₀, nodes, weights, reference)
+parameters = CommitmentParameters(model, xᶜ₀)
 filename = committedfilename(model, xᶜ₀)
-ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
+
+if ispath(filename)
+    error("Refusing to overwrite saved results: $(filename).")
+end
 
 ## Solve
-horizons = 40:5:320
-steps = (8., 4., 2., 1.)
-window = 5.
-solution, horizonchanges, meshchanges = solvecommitment(parameters, horizons, steps, window; pathtolerance = 1e-3)
+H = 120.
+step = 2
+solution = solvecommitment(parameters, H, step)
 
 ## Diagnostics and save
 diagnostics = commitmentdiagnostics(parameters, solution)
-savecommitment(filename, parameters, solution, diagnostics, horizonchanges, meshchanges, window)
+savecommitment(filename, parameters, solution, diagnostics)
 @info "Saved committed solution" filename horizon=last(solution.time) payoff=solution.payoff diagnostics

@@ -6,6 +6,7 @@ import Statistics
 import ArgParse
 import SHA
 import Roots
+import FastGaussQuadrature
 import StaticArrays as SA
 import FastInterpolations as FI
 import DifferentialEquations as DE
@@ -27,6 +28,7 @@ includet("../../src/agents/banking.jl")
 includet("../../src/agents/government.jl")
 includet("../../src/solve/equilibrium.jl")
 includet("../../src/solve/model.jl")
+includet("../../src/utils.jl")
 includet("../../src/solve/committed/equilibrium.jl")
 includet("../../src/solve/committed/ces.jl")
 includet("../../src/solve/noncommitted/types.jl")
@@ -46,7 +48,7 @@ model = parameters.model
 
 ## Simulate
 priors = (0.1, 0.5, 0.9)
-x₀ = model isa CumulativeModel ? first(parameters.grid.xᶜ) : model.dirty.kᵈ * calibration.initialcleanratio
+x₀ = parameters isa CarbonMarkovParameters ? first(parameters.grid.xᶜ) : model.dirty.kᵈ * calibration.initialcleanratio
 initialstates = [MarkovState(log(φ / (1 - φ)), x₀, 0., 0., 0.) for φ in priors]
 tstops = markovstops(parameters)
 times = 0.:horizon
@@ -59,7 +61,10 @@ ensemble = DE.EnsembleProblem(problem; prob_func=(problem, context) -> DE.remake
 paths = DE.solve(ensemble, SDE.EM(), DE.EnsembleThreads(); trajectories=trajectories * length(priors), seed, dt, adaptive=false, saveat=times, tstops, save_everystep=false, callback)
 
 ## Diagnostics
-all(path -> SciMLBase.successful_retcode(path), paths.u) || error("Failed reputation simulation.")
+if !all(path -> SciMLBase.successful_retcode(path), paths.u)
+    error("Failed reputation simulation.")
+end
+
 exits = count(path -> path.retcode == SciMLBase.ReturnCode.Terminated, paths.u)
 @info "Reputation simulations" priors trajectories exits horizon
 filename = savesimulations(simulationfilename("reputation", model, source), source, (paths,), ("noncommitted",), seed, dt)
@@ -71,8 +76,8 @@ dates = filter(time -> time <= lasttime, times)
 CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=15, linewidth=2)
 figure = CairoMakie.Figure(size=(1250, 1000))
 CairoMakie.Label(figure[0, 1:3], "Initial reputation under a non-committed government"; fontsize=21)
-labels = (L"\phi\;[\mathrm{probability}]", L"x_c\;[\mathrm{capacity}]", L"q\;[\mathrm{value}/\mathrm{capacity}]", L"\tau^{nc}\;[\mathrm{value}/\mathrm{emissions}]", L"e\;[\mathrm{emissions}/\mathrm{year}]", L"L\;[\mathrm{value}]", L"\int_0^t e_s\,ds\;[\mathrm{emissions}]")
-sectorlabels = model isa CumulativeModel ? (L"b\;[\mathrm{value}]", L"x_d\;[\mathrm{energy}/\mathrm{year}]") : (L"v_d\;[\mathrm{value}]", L"v_c\;[\mathrm{value}]")
+labels = (L"\phi\;[\mathrm{probability}]", L"x_c\;[\mathrm{TW}]", L"q\;[\mathrm{GDP}/\mathrm{TW}]", L"\tau^{nc}\;[\mathrm{GDP}/\mathrm{GtCO_2e}]", L"e\;[\mathrm{GtCO_2e}/\mathrm{year}]", L"L\;[\mathrm{value}]", L"\int_0^t e_s\,ds\;[\mathrm{GtCO_2e}]")
+sectorlabels = parameters isa CarbonMarkovParameters ? (L"b\;[\mathrm{value}]", L"x_d\;[\mathrm{TW}]") : (L"v_d\;[\mathrm{value}]", L"v_c\;[\mathrm{value}]")
 labels = (labels..., sectorlabels...)
 axes = [CairoMakie.Axis(figure[fld(k - 1, 3) + 1, mod(k - 1, 3) + 1]; xlabel="Calendar time (years)", ylabel=label) for (k, label) in enumerate(labels)]
 
@@ -81,12 +86,12 @@ for (k, φ) in enumerate(priors)
     group = paths.u[k:length(priors):end]
     states = [path(time) for time in dates, path in group]
     allocations = [markovallocation(states[j, i], group[i].prob.p, dates[j]) for j in eachindex(dates), i in eachindex(group)]
-    sectorseries = if model isa CumulativeModel
-        map(a -> a.allocation.b, allocations), map(a -> a.allocation.xᵈ, allocations)
+    sectorseries = if parameters isa CarbonMarkovParameters
+        issuanceaverage.(a -> a.allocation.b, allocations), issuanceaverage.(a -> a.allocation.xᵈ, allocations)
     else
         map(a -> a.allocation.vᵈ, allocations), map(a -> a.allocation.vᶜ, allocations)
     end
-    series = (logistic.(getproperty.(states, :m)), getproperty.(states, :xᶜ), map(a -> a.allocation.q, allocations), getproperty.(allocations, :τⁿᶜ), map(a -> a.allocation.e, allocations), map(a -> a.allocation.L, allocations), getproperty.(states, :emissions), sectorseries...)
+    series = (logistic.(getproperty.(states, :ℓ)), getproperty.(states, :xᶜ), issuanceaverage.(a -> a.allocation.q, allocations), issuanceaverage.(a -> a.τⁿᶜ, allocations), issuanceaverage.(a -> a.allocation.e, allocations), issuanceaverage.(a -> a.allocation.L, allocations), getproperty.(states, :emissions), sectorseries...)
     for (axis, data) in zip(axes, series)
         lower = [Statistics.quantile(row, 0.1) for row in eachrow(data)]
         upper = [Statistics.quantile(row, 0.9) for row in eachrow(data)]
@@ -95,7 +100,7 @@ for (k, φ) in enumerate(priors)
     end
 end
 CairoMakie.Legend(figure[4, 1:3], first(axes); orientation=:horizontal)
-CairoMakie.Label(figure[5, 1:3], "Means and 10–90% path intervals. Quantities and values are normalised. Common support: $(round(last(dates); digits=1)) years."; fontsize=13)
+CairoMakie.Label(figure[5, 1:3], "Means and 10–90% path intervals. Monetary values are in reference GDP units. Common support: $(round(last(dates); digits=1)) years."; fontsize=13)
 figurefile = joinpath("figures", "simulations", splitext(basename(filename))[1])
 mkpath(dirname(figurefile))
 CairoMakie.save(figurefile * ".png", figure)

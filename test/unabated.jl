@@ -1,5 +1,6 @@
 using Test
 import Roots
+import FastGaussQuadrature
 import Optim
 import QuadGK
 import StaticArrays as SA
@@ -21,6 +22,7 @@ include("../src/agents/banking.jl")
 include("../src/agents/government.jl")
 include("../src/solve/equilibrium.jl")
 include("../src/solve/model.jl")
+include("../src/utils.jl")
 include("../src/solve/committed/equilibrium.jl")
 include("../src/solve/committed/ces.jl")
 include("../src/solve/committed/dynamics.jl")
@@ -71,7 +73,7 @@ end
     @test selected.h == 0
     @test abs(∂w[4]) < 1e-7
     for φ in (0., 0.5, 1.), ratio in (0., 0.5, 1.)
-        public = noncommittedtaxallocation(model, φ, 0.4, 0.6, 3., 4.5, 0.3, ratio)
+        public = fixedstocktaxallocation(model, φ, 0.4, 0.6, 3., 4.5, 0.3, ratio)
         @test public.allocation.h == 0
         @test public.allocation.e == model.dirty.η * public.allocation.xᵈ
         @test isfinite(public.allocation.payoff)

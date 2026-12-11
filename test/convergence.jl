@@ -1,5 +1,6 @@
 using Test
 import Roots
+import FastGaussQuadrature
 import Optim
 import Printf
 import ArgParse
@@ -28,6 +29,7 @@ include("../src/agents/banking.jl")
 include("../src/agents/government.jl")
 include("../src/solve/equilibrium.jl")
 include("../src/solve/model.jl")
+include("../src/utils.jl")
 include("../src/solve/committed/equilibrium.jl")
 include("../src/solve/committed/ces.jl")
 include("../src/solve/committed/dynamics.jl")
@@ -46,14 +48,14 @@ calibration = Calibration(options)
 xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
 
 ## No climate, additive energy and slack credit
-model = GeneralEquilibriumModel(calibration, AdditiveEnergy(), Climate(0.))
+model = GeneralEquilibriumModel(calibration, AdditiveEnergy(), CumulativeClimate(0., calibration.β, calibration.m₀))
 trace, origin, steady = solvenoclimate(model, xᶜ₀)
 @test trace(origin)[1] ≈ xᶜ₀ atol=1e-9
 @test maximum(abs, dynamics(steady, model, 0.)) < 1e-10
 Printf.@printf("Additive benchmark: xc %.8f → %.8f; q %.8f → %.8f; steady residual %.3e\n", trace(origin)[1], steady[1], trace(origin)[2], steady[2], maximum(abs, dynamics(steady, model, 0.)))
 
 ## No policy, CES energy and endogenous collateral
-model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), Climate(0.))
+model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(0., calibration.β, calibration.m₀))
 path, origin, steady = solvenopolicy(model, xᶜ₀)
 @test path(origin)[1] ≈ xᶜ₀ atol=1e-9
 @test maximum(abs, dynamics(steady, model, 0.)) < 1e-10

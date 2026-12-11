@@ -11,59 +11,59 @@ convergencevariables(::CumulativeCommittedParameters) = (1, 2, 3, 4, 5, 10)
 horizonconverged(::CumulativeCommittedParameters, change, drift, tolerance) = change <= tolerance
 
 "Discounted retained output and its derivatives in initial carbon and constant emissions, using Gauss–Laguerre quadrature."
-function carboncontinuation(sᶜ, e, r, climate::CumulativeClimate, nodes, weights)
-    value, ∂sᶜ, ∂e = zero(sᶜ + e + r), zero(sᶜ + e + r), zero(sᶜ + e + r)
+function carboncontinuation(m, e, r, climate::CumulativeClimate, nodes, weights)
+    value, ∂m, ∂e = zero(m + e + r), zero(m + e + r), zero(m + e + r)
     @inbounds for i in eachindex(nodes, weights)
         t = nodes[i] / r
-        carbon = sᶜ + e * t
-        retained = weights[i] * exp(-climate.γ * (climate.β * carbon)^2 / 2) / r
-        marginal = -climate.γ * climate.β^2 * carbon * retained
+        carbon = m + e * t
+        retained = weights[i] * d(carbon, climate) / r
+        marginal = -2 * climate.γ * climate.β^2 * carbon * retained
         value += retained
-        ∂sᶜ += marginal
+        ∂m += marginal
         ∂e += t * marginal
     end
-    SA.SVector(value, ∂sᶜ, ∂e)
+    SA.SVector(value, ∂m, ∂e)
 end
 
 "Private allocations remain constant; carbon and its welfare consequences continue evolving after the terminal date."
-function cumulativetail(parameters::CumulativeCommittedParameters, xᶜ, vᵈ, q, sᶜ)
+function cumulativetail(parameters::CumulativeCommittedParameters, xᶜ, vᵈ, q, m)
     model = parameters.model
     r = model.household.r
-    allocation, ∂f, ∂g, ∂τ, ∂e, ∂y = committedtail(model, xᶜ, vᵈ, q, sᶜ)
-    retained = exp(-model.climate.γ * (model.climate.β * sᶜ)^2 / 2)
-    integral = carboncontinuation(sᶜ, allocation.e, r, model.climate, parameters.nodes, parameters.weights)
+    allocation, ∂f, ∂g, ∂τ, ∂e, ∂y = committedtail(model, xᶜ, vᵈ, q, m)
+    retained = d(m, model.climate)
+    integral = carboncontinuation(m, allocation.e, r, model.climate, parameters.nodes, parameters.weights)
     cost = retained * allocation.y - allocation.payoff
     value = allocation.y * integral[1] - cost / r
     gradient = integral[1] * ∂y + allocation.y * integral[3] * ∂e - (retained * ∂y / r - ∂g)
     allocation, ∂f, gradient, ∂τ, ∂e, value, allocation.y * integral[2]
 end
 
-"Order: (xᶜ,q,vᵈ,vᶜ,sᶜ,λxᶜ,λq,λvᵈ,λvᶜ,λsᶜ); carbon has no depreciation or independent noise."
+"Order: (xᶜ,q,vᵈ,vᶜ,m,λxᶜ,λq,λvᵈ,λvᶜ,λm); carbon has no depreciation or independent noise."
 function dynamics(u::SA.StaticVector{10}, parameters::CumulativeCommittedParameters, t)
     model = parameters.model
     r = model.household.r
     state = committedstate(u)
-    (; sᶜ, λsᶜ) = state
+    (; m, λm) = state
     allocation, ∂w, ∂p, ∂π, ∂e = committedpolicy(model, u)
-    private = committedstate(committedprivatedynamics(model, state, allocation, ∂w, ∂p, ∂π, ∂e, λsᶜ))
-    λ̇sᶜ = r * λsᶜ + allocation.y * last(damages(allocation.e, sᶜ, model.climate))
-    cumulativecommittedstate(; xᶜ = private.xᶜ, q = private.q, vᵈ = private.vᵈ, vᶜ = private.vᶜ, sᶜ = allocation.e, λxᶜ = private.λxᶜ, λq = private.λq, λvᵈ = private.λvᵈ, λvᶜ = private.λvᶜ, λsᶜ = λ̇sᶜ)
+    private = committedstate(committedprivatedynamics(model, state, allocation, ∂w, ∂p, ∂π, ∂e, λm))
+    λ̇m = r * λm - allocation.y * ∂ₘd(m, model.climate)
+    cumulativecommittedstate(; xᶜ = private.xᶜ, q = private.q, vᵈ = private.vᵈ, vᶜ = private.vᶜ, m = allocation.e, λxᶜ = private.λxᶜ, λq = private.λq, λvᵈ = private.λvᵈ, λvᶜ = private.λvᶜ, λm = λ̇m)
 end
 
 function initialboundary(u::SA.StaticVector{10}, parameters::CumulativeCommittedParameters)
     state = committedstate(u)
-    SA.SVector(state.xᶜ - parameters.xᶜ₀, state.sᶜ - parameters.model.climate.sᶜ₀, state.λq, state.λvᵈ, state.λvᶜ)
+    SA.SVector(state.xᶜ - parameters.xᶜ₀, state.m - parameters.model.climate.m₀, state.λq, state.λvᵈ, state.λvᶜ)
 end
 
 "Match the continuation derivatives, including the free terminal carbon stock, with the private stationarity constraints."
 function terminalboundary(u::SA.StaticVector{10}, parameters::CumulativeCommittedParameters, scale::AbstractVector)
     model = parameters.model
     state = committedstate(u)
-    allocation, ∂f, ∂g, ∂τ, ∂a, value, ∂sᶜ = cumulativetail(parameters, state.xᶜ, state.vᵈ, state.q, state.sᶜ)
+    allocation, ∂f, ∂g, ∂τ, ∂a, value, ∂m = cumulativetail(parameters, state.xᶜ, state.vᵈ, state.q, state.m)
     policy = committedterminalpolicy(model, allocation, ∂τ, ∂a)
     scales = committedterminalscales(u, scale)
     private = committedterminalcomplementarity(model, state, allocation, ∂f, ∂g, policy; qscale = scales.q, dirtyvaluescale = scales.dirtyvalue, cleanvaluescale = scales.cleanvalue, qmultiplierscale = scales.qmultiplier, valuationcostatescale = scales.valuationcostate)
-    SA.SVector(private..., (state.λsᶜ - ∂sᶜ) / scale[10])
+    SA.SVector(private..., (state.λm - ∂m) / scale[10])
 end
 
 terminalboundary(u::SA.StaticVector{10}, parameters::CumulativeCommittedParameters) = terminalboundary(u, parameters, SA.SVector(1., 1., 1., 1., 1., 1., 1., 1., 1., 1.))
@@ -73,7 +73,7 @@ function committedscale(parameters::CumulativeCommittedParameters, reference::Co
     r, dirty, clean = model.household.r, model.dirty, model.clean
     xscale, qscale = max(parameters.xᶜ₀, dirty.kᵈ), clean.c
     vscale, vcscale = dirty.γᵈ * dirty.kᵈ^2 / (2r), qscale * xscale
-    carbon = max(model.climate.sᶜ₀, inv(model.climate.β))
+    carbon = max(model.climate.m₀, inv(model.climate.β))
     welfare = reference.y / r
     SA.SVector(xscale, qscale, vscale, vcscale, carbon, welfare / xscale, welfare / qscale, welfare / vscale, welfare / vcscale, welfare / carbon)
 end
@@ -85,13 +85,13 @@ function committedguess(parameters::CumulativeCommittedParameters, reference::Co
     return @closure s -> begin
         xᶜ = xᶜ₀ + increase * s * (2 - s)
         q = model.clean.c + 2 * model.clean.ξ * increase * (1 - s) / horizon
-        sᶜ = model.climate.sᶜ₀ + horizon * reference.e * s
+        m = model.climate.m₀ + horizon * reference.e * s
         integrand = Base.Fix2(committedoption, (model.household.r, model.clean.ξ, increase, s, horizon))
         option, _ = QuadGK.quadgk(integrand, 0., horizon * (1 - s); atol = 1e-12)
-        _, _, ∂g, _, _, _, ∂sᶜ = cumulativetail(parameters, reference.xᶜ, reference.vᵈ, reference.q, sᶜ)
+        _, _, ∂g, _, _, _, ∂m = cumulativetail(parameters, reference.xᶜ, reference.vᵈ, reference.q, m)
         λvᵈ = s * ∂g[2]
         λvᶜ = ratio * λvᵈ
-        cumulativecommittedstate(; xᶜ, q, vᵈ = reference.vᵈ, vᶜ = q * xᶜ + option, sᶜ, λxᶜ = ∂g[1] - q * λvᶜ, λq = s * ∂g[3] - xᶜ * λvᶜ, λvᵈ, λvᶜ, λsᶜ = ∂sᶜ)
+        cumulativecommittedstate(; xᶜ, q, vᵈ = reference.vᵈ, vᶜ = q * xᶜ + option, m, λxᶜ = ∂g[1] - q * λvᶜ, λq = s * ∂g[3] - xᶜ * λvᶜ, λvᵈ, λvᶜ, λm = ∂m)
     end
 end
 
@@ -110,12 +110,12 @@ function committedguess(s, (solution, scale, horizon), parameters::CumulativeCom
     state = committedstate(u)
     terminal = SA.SVector{10}(solution(1.)) .* scale
     tail = committedtailallocation(terminal, parameters)
-    carbon = state.sᶜ + tail.e * (t - mapped)
+    carbon = state.m + tail.e * (t - mapped)
     q = state.q > parameters.model.clean.c ? parameters.model.clean.c + speed * (state.q - parameters.model.clean.c) : state.q
-    oldintegral = carboncontinuation(state.sᶜ, tail.e, parameters.model.household.r, parameters.model.climate, parameters.nodes, parameters.weights)
+    oldintegral = carboncontinuation(state.m, tail.e, parameters.model.household.r, parameters.model.climate, parameters.nodes, parameters.weights)
     integral = carboncontinuation(carbon, tail.e, parameters.model.household.r, parameters.model.climate, parameters.nodes, parameters.weights)
-    λsᶜ = state.λsᶜ + weight * tail.y * (integral[2] - oldintegral[2])
-    cumulativecommittedstate(; xᶜ = state.xᶜ, q, vᵈ = state.vᵈ, vᶜ = state.vᶜ, sᶜ = carbon, λxᶜ = state.λxᶜ, λq = state.λq, λvᵈ = state.λvᵈ, λvᶜ = state.λvᶜ, λsᶜ)
+    λm = state.λm + weight * tail.y * (integral[2] - oldintegral[2])
+    cumulativecommittedstate(; xᶜ = state.xᶜ, q, vᵈ = state.vᵈ, vᶜ = state.vᶜ, m = carbon, λxᶜ = state.λxᶜ, λq = state.λq, λvᵈ = state.λvᵈ, λvᶜ = state.λvᶜ, λm)
 end
 
 function savecommittedtail!(file, terminal, parameters::CumulativeCommittedParameters)
@@ -123,24 +123,24 @@ function savecommittedtail!(file, terminal, parameters::CumulativeCommittedParam
     file["problem/tail"] = "Constant private allocation and issuance; cumulative carbon and damages continue to evolve"
     file["problem/boundary"] = "Predetermined initial capacity and carbon; stationary private values; complementary investment and issuance bounds; carbon continuation derivative"
     file["problem/climatemodel"] = "Dietz–Venmans without temperature delay; welfare damages only"
-    file["problem/sᶜ₀"] = parameters.model.climate.sᶜ₀
+    file["problem/m₀"] = parameters.model.climate.m₀
     file["problem/tailquadrature/nodes"] = parameters.nodes
     file["problem/tailquadrature/weights"] = parameters.weights
-    file["solution/order"] = ["xᶜ", "q", "vᵈ", "vᶜ", "sᶜ", "λxᶜ", "λq", "λvᵈ", "λvᶜ", "λsᶜ"]
+    file["solution/order"] = ["xᶜ", "q", "vᵈ", "vᶜ", "m", "λxᶜ", "λq", "λvᵈ", "λvᶜ", "λm"]
     file["solution/tail/value"] = terminalvalue(terminal, parameters)
-    file["solution/tail/sᶜ"] = state.sᶜ
-    file["solution/tail/λsᶜ"] = state.λsᶜ
+    file["solution/tail/m"] = state.m
+    file["solution/tail/λm"] = state.λm
     nothing
 end
 
 function committedtailallocation(u::SA.StaticVector{10}, parameters::CumulativeCommittedParameters)
     state = committedstate(u)
-    first(committedtail(parameters.model, state.xᶜ, state.vᵈ, state.q, state.sᶜ))
+    first(committedtail(parameters.model, state.xᶜ, state.vᵈ, state.q, state.m))
 end
 
 function terminalvalue(u::SA.StaticVector{10}, parameters::CumulativeCommittedParameters)
     state = committedstate(u)
-    cumulativetail(parameters, state.xᶜ, state.vᵈ, state.q, state.sᶜ)[6]
+    cumulativetail(parameters, state.xᶜ, state.vᵈ, state.q, state.m)[6]
 end
 
 function solvecommitted(parameters::CumulativeCommittedParameters, reference::CommittedAllocation, horizon; kwargs...)
@@ -159,7 +159,7 @@ function committedcarbonflows(s, (solution, scale, parameters))
     stock, _ = carbonindices(parameters)
     u = SA.SVector{length(scale)}(solution(s)) .* scale
     allocation = first(committedpolicy(parameters, u))
-    marginal = allocation.y * last(damages(allocation.e, u[stock], parameters.model.climate))
+    marginal = -allocation.y * ∂ₘd(u[stock], parameters.model.climate)
     horizon * SA.SVector(allocation.e, exp(-r * horizon * s) * marginal)
 end
 
@@ -183,20 +183,20 @@ end
 
 const CollateralState{T} = SA.SVector{8, T}
 
-function collateralallocation(model, xᶜ, q, b, sᶜ, a, smoothing=0.)
+function collateralallocation(model, xᶜ, q, b, m, a, smoothing=0.)
     production, xᵈ, τ = clearenergy(model, xᶜ, b, pᵈ -> permitprice(a, pᵈ, model.dirty), smoothing)
     h = dirtyabatement(τ, xᵈ, model.dirty)
-    collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, a, cleaninvestment(q, model.clean), h, sᶜ)
+    collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, a, cleaninvestment(q, model.clean), h, m)
 end
 
-function collateralallocation(model::GeneralEquilibriumModel{H,F,E,D}, xᶜ, q, b, sᶜ, a) where {H,F,E,D<:UnabatedDirtyEnergy}
+function collateralallocation(model::GeneralEquilibriumModel{H,F,E,D}, xᶜ, q, b, m, a) where {H,F,E,D<:UnabatedDirtyEnergy}
     if iszero(a)
         production = energyallocation(model, 0., xᶜ, b)
         pᵈ = production.p * first(energymarginals(0., xᶜ, model.energy))
-        return collateralallocationat(model, xᶜ, b, q, production, 0., permitprice(a, pᵈ, model.dirty), a, cleaninvestment(q, model.clean), 0., sᶜ)
+        return collateralallocationat(model, xᶜ, b, q, production, 0., permitprice(a, pᵈ, model.dirty), a, cleaninvestment(q, model.clean), 0., m)
     end
     production, xᵈ, τ = clearenergy(model, xᶜ, b, pᵈ -> permitprice(a, pᵈ, model.dirty))
-    collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, a, cleaninvestment(q, model.clean), 0., sᶜ)
+    collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, a, cleaninvestment(q, model.clean), 0., m)
 end
 
 issuancelower(energy, dirty, upper) = zero(upper)
@@ -223,12 +223,15 @@ end
 
 "Sample issuance and refine the sampled local peaks across regimes."
 function collateralpolicypeak(model, u::CollateralState, points)
-    xᶜ, q, b, sᶜ = u
-    untaxed = untaxedcollateralallocation(model, xᶜ, q, b, sᶜ)
+    xᶜ, q, b, m = u
+    untaxed = untaxedcollateralallocation(model, xᶜ, q, b, m)
     upper = model.dirty.η * untaxed.xᵈ
     objectiveuntaxed = -collateralhamiltonian(model, untaxed, u)
-    iszero(upper) && return 0., -objectiveuntaxed
-    objective = a -> -collateralhamiltonian(model, collateralallocation(model, xᶜ, q, b, sᶜ, a), u)
+    if iszero(upper)
+        return 0., -objectiveuntaxed
+    end
+
+    objective = a -> -collateralhamiltonian(model, collateralallocation(model, xᶜ, q, b, m, a), u)
     grid = range(0., upper; length=points)
     values = map(objective, grid)
     best = minimum(values)
@@ -253,57 +256,57 @@ function collateralpolicygain(model, u::CollateralState, allocation, points)
 end
 
 function collateralissuancederivative(a, (model, u))
-    xᶜ, q, b, sᶜ, λxᶜ, λq, λb, λsᶜ = u
-    allocation = collateralallocation(model, xᶜ, q, b, sᶜ, a)
-    ∂g, ∂p, ∂π, ∂e = collateralderivatives(model, allocation, sᶜ)
+    xᶜ, q, b, m, λxᶜ, λq, λb, λm = u
+    allocation = collateralallocation(model, xᶜ, q, b, m, a)
+    ∂g, ∂p, ∂π, ∂e = collateralderivatives(model, allocation, m)
     wd, wc = collateralweights(model.bank)
-    ∂g[3] - λq * ∂p[3] - λb * (wd * ∂π[3] + wc * xᶜ * ∂p[3]) + λsᶜ * ∂e[3]
+    ∂g[3] - λq * ∂p[3] - λb * (wd * ∂π[3] + wc * xᶜ * ∂p[3]) + λm * ∂e[3]
 end
 
 function collateralpolicy(model, u::CollateralState)
-    xᶜ, q, b, sᶜ = u
-    untaxed = untaxedcollateralallocation(model, xᶜ, q, b, sᶜ)
+    xᶜ, q, b, m = u
+    untaxed = untaxedcollateralallocation(model, xᶜ, q, b, m)
     upper = model.dirty.η * untaxed.xᵈ
     derivative = Base.Fix2(collateralissuancederivative, (model, u))
-    a = issuanceroot(derivative, issuancelower(model.energy, model.dirty, upper), upper)
-    allocation = collateralallocation(model, xᶜ, q, b, sᶜ, a)
-    abated = collateralallocation(model, xᶜ, q, b, sᶜ, 0.)
+    a = boundedstationarypoint(derivative, issuancelower(model.energy, model.dirty, upper), upper)
+    allocation = collateralallocation(model, xᶜ, q, b, m, a)
+    abated = collateralallocation(model, xᶜ, q, b, m, 0.)
     if collateralhamiltonian(model, abated, u) >= collateralhamiltonian(model, allocation, u)
         allocation = abated
     end
     if collateralhamiltonian(model, untaxed, u) > collateralhamiltonian(model, allocation, u)
         allocation = untaxed
     end
-    allocation, collateralderivatives(model, allocation, sᶜ)...
+    allocation, collateralderivatives(model, allocation, m)...
 end
 
 committedpolicy(parameters::AbstractCollateralCommittedParameters, u::CollateralState) = collateralpolicy(parameters.model, u)
 
-"Physical order: (xᶜ,q,b,sᶜ,λxᶜ,λq,λb,λsᶜ)."
+"Physical order: (xᶜ,q,b,m,λxᶜ,λq,λb,λm)."
 function dynamics(u::CollateralState, parameters::AbstractCollateralCommittedParameters, t)
     model = parameters.model
     r, clean = model.household.r, model.clean
-    xᶜ, q, b, sᶜ, λxᶜ, λq, λb, λsᶜ = u
+    xᶜ, q, b, m, λxᶜ, λq, λb, λm = u
     allocation, ∂g, ∂p, ∂π, ∂e = collateralpolicy(model, u)
     _, wc = collateralweights(model.bank)
     ∂Π = collateralprofitgradient(model, allocation, ∂p, ∂π)
-    ∂H = ∂g - λq * ∂p - λb * ∂Π + λsᶜ * ∂e
+    ∂H = ∂g - λq * ∂p - λb * ∂Π + λm * ∂e
     λ̇q = q > clean.c ? ((1 - wc * λb) * q - λxᶜ) / clean.ξ : 0.
-    λ̇sᶜ = r * λsᶜ + allocation.y * last(damages(allocation.e, sᶜ, model.climate))
-    SA.SVector(collateraldrift(model, allocation)..., allocation.e, r * λxᶜ - ∂H[1], λ̇q, -∂H[2], λ̇sᶜ)
+    λ̇m = r * λm - allocation.y * ∂ₘd(m, model.climate)
+    SA.SVector(collateraldrift(model, allocation)..., allocation.e, r * λxᶜ - ∂H[1], λ̇q, -∂H[2], λ̇m)
 end
 
 function initialboundary(u::CollateralState, parameters::AbstractCollateralCommittedParameters)
-    SA.SVector(u[1] - parameters.xᶜ₀, u[4] - parameters.model.climate.sᶜ₀, u[6], u[7])
+    SA.SVector(u[1] - parameters.xᶜ₀, u[4] - parameters.model.climate.m₀, u[6], u[7])
 end
 
 function collateraltail(parameters::CollateralCommittedParameters, u::CollateralState, ::FreeIssuanceTail)
     model = parameters.model
-    xᶜ, q, b, sᶜ = u
-    allocation, ∂pᵈ, _, ∂y, ∂g, ∂τ, ∂e = stationarytail(model, xᶜ, b, q, sᶜ)
+    xᶜ, q, b, m = u
+    allocation, ∂pᵈ, _, ∂y, ∂g, ∂τ, ∂e = stationarytail(model, xᶜ, b, q, m)
     r = model.household.r
-    integral, ∂s, ∂emissions = carboncontinuation(sᶜ, allocation.e, r, model.climate, parameters.nodes, parameters.weights)
-    retained = 1 - d(sᶜ, model.climate)
+    integral, ∂s, ∂emissions = carboncontinuation(m, allocation.e, r, model.climate, parameters.nodes, parameters.weights)
+    retained = d(m, model.climate)
     value = allocation.payoff / r + allocation.y * (integral - retained / r)
     ∂value = ∂g / r + (integral - retained / r) * ∂y + allocation.y * ∂emissions * ∂e
     wd, wc = collateralweights(model.bank)
@@ -343,34 +346,37 @@ function committedscale(parameters::AbstractCollateralCommittedParameters, refer
     q = model.clean.c
     wd, wc = collateralweights(model.bank)
     b = max(model.bank.k̄, wd * model.dirty.γᵈ * model.dirty.kᵈ^2 / (2r) + wc * q * x)
-    sᶜ = max(model.climate.sᶜ₀, inv(model.climate.β))
+    m = max(model.climate.m₀, inv(model.climate.β))
     value = reference.y / r
-    SA.SVector(x, q, b, sᶜ, value / x, value / q, value / b, value / sᶜ)
+    SA.SVector(x, q, b, m, value / x, value / q, value / b, value / m)
 end
 
 function committedguess(parameters::CollateralCommittedParameters, reference::CommittedAllocation, horizon)
     model = parameters.model
-    xᶜ₀, sᶜ₀ = parameters.xᶜ₀, model.climate.sᶜ₀
+    xᶜ₀, m₀ = parameters.xᶜ₀, model.climate.m₀
     b = collateral(model.bank, reference.vᵈ, reference.vᶜ)
     r = model.household.r
-    funding = b₀ -> r * b₀ - collateralprofit(model, untaxedcollateralallocation(model, xᶜ₀, 0., b₀, sᶜ₀))
-    b₀ = iszero(b) ? b : committedroot(funding, b)
-    inherited = untaxedcollateralallocation(model, xᶜ₀, 0., b₀, sᶜ₀)
+    funding = b₀ -> r * b₀ - collateralprofit(model, untaxedcollateralallocation(model, xᶜ₀, 0., b₀, m₀))
+    b₀ = iszero(b) ? b : positivezero(funding, b)
+    inherited = untaxedcollateralallocation(model, xᶜ₀, 0., b₀, m₀)
     q₀ = inherited.pᶜ / r
     increase = max(reference.xᶜ - xᶜ₀, 0.)
     qtail = min(q₀, model.clean.c)
-    ∂g = first(collateralderivatives(model, inherited, sᶜ₀))
+    ∂g = first(collateralderivatives(model, inherited, m₀))
     @closure s -> begin
-        sᶜ = sᶜ₀ + horizon * inherited.e * s
-        _, ∂s, _ = carboncontinuation(sᶜ, inherited.e, r, model.climate, parameters.nodes, parameters.weights)
-        SA.SVector(xᶜ₀ + increase * s * (2 - s), qtail + 2 * model.clean.ξ * increase * (1 - s) / horizon, b₀ + (b - b₀) * s, sᶜ, ∂g[1] / r, 0., s * ∂g[2] / r, inherited.y * ∂s)
+        m = m₀ + horizon * inherited.e * s
+        _, ∂s, _ = carboncontinuation(m, inherited.e, r, model.climate, parameters.nodes, parameters.weights)
+        SA.SVector(xᶜ₀ + increase * s * (2 - s), qtail + 2 * model.clean.ξ * increase * (1 - s) / horizon, b₀ + (b - b₀) * s, m, ∂g[1] / r, 0., s * ∂g[2] / r, inherited.y * ∂s)
     end
 end
 
 function committedguess(s, (solution, scale, horizon), parameters::CollateralCommittedParameters)
     previous = solution.prob.p.horizon
     t, anchor = s * horizon, previous / 2
-    (horizon == previous || t <= anchor) && return SA.SVector{8}(solution(t / previous)) .* scale
+    if horizon == previous || t <= anchor
+        return SA.SVector{8}(solution(t / previous)) .* scale
+    end
+
     # Stretch the investing path smoothly to the new horizon instead of seeding a flat segment at q=c.
     span, distance = horizon - anchor, previous - anchor
     fraction = (t - anchor) / span
@@ -380,11 +386,11 @@ function committedguess(s, (solution, scale, horizon), parameters::CollateralCom
     terminal = SA.SVector{8}(solution(1.)) .* scale
     tail = committedtailallocation(terminal, parameters)
     r, climate, c = parameters.model.household.r, parameters.model.climate, parameters.model.clean.c
-    sᶜ = u[4] + tail.e * (t - mapped)
+    m = u[4] + tail.e * (t - mapped)
     _, ∂before, _ = carboncontinuation(u[4], tail.e, r, climate, parameters.nodes, parameters.weights)
-    _, ∂after, _ = carboncontinuation(sᶜ, tail.e, r, climate, parameters.nodes, parameters.weights)
+    _, ∂after, _ = carboncontinuation(m, tail.e, r, climate, parameters.nodes, parameters.weights)
     q = u[2] > c ? c + speed * (u[2] - c) : u[2]
-    SA.SVector(u[1], q, u[3], sᶜ, u[5], u[6], u[7], u[8] + tail.y * (∂after - ∂before))
+    SA.SVector(u[1], q, u[3], m, u[5], u[6], u[7], u[8] + tail.y * (∂after - ∂before))
 end
 
 committedtailallocation(u::CollateralState, parameters::AbstractCollateralCommittedParameters) = first(collateraltail(parameters, u))
@@ -405,10 +411,10 @@ function savecollateraltail!(file, terminal, parameters)
     file["problem/tail"] = taillabel(parameters.tail)
     file["problem/boundary"] = "Inherited capacity and carbon; free initial private valuations; terminal matching to the specified continuation"
     file["problem/collateral"] = "b=(1-κd)θvd+(1-κc)θcvc"
-    file["solution/order"] = ["xᶜ", "q", "b", "sᶜ", "λxᶜ", "λq", "λb", "λsᶜ"]
+    file["solution/order"] = ["xᶜ", "q", "b", "m", "λxᶜ", "λq", "λb", "λm"]
     file["solution/tail/value"] = terminalvalue(terminal, parameters)
-    file["solution/tail/sᶜ"] = terminal[4]
-    file["solution/tail/λsᶜ"] = terminal[8]
+    file["solution/tail/m"] = terminal[4]
+    file["solution/tail/λm"] = terminal[8]
     nothing
 end
 

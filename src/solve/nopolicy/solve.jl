@@ -28,7 +28,7 @@ end
 
 function nopolicyallocation(model::AbstractModel, xᶜ)
     parameters = (model, xᶜ)
-    pᵈ = committedroot(Base.Fix2(nopolicyresidual, parameters), model.dirty.γᵈ * model.dirty.kᵈ)
+    pᵈ = positivezero(Base.Fix2(nopolicyresidual, parameters), model.dirty.γᵈ * model.dirty.kᵈ)
     nopolicyallocation(pᵈ, parameters)
 end
 
@@ -39,13 +39,17 @@ function solvenopolicy(model::AbstractModel, xᶜ₀; horizon=10_000.0, displace
     if xᶜ₀ >= reference.xᶜ
         allocation = nopolicyallocation(model, xᶜ₀)
         steady = SA.SVector(xᶜ₀, allocation.q, allocation.vᵈ, allocation.vᶜ)
-        allocation.q <= c + tolerance * max(c, 1.) || error("Stationary no-policy allocation requires investment: q=$(allocation.q), c=$(c).")
+        if !(allocation.q <= c + tolerance * max(c, 1.))
+            error("Stationary no-policy allocation requires investment: q=$(allocation.q), c=$(c).")
+        end
+
         return Base.Returns(steady), 0., steady
     end
     ∂w, ∂p, ∂π = committedderivatives(model, reference)
     # Positive-investment Jacobian in (xᶜ,q,vᵈ,vᶜ), including price and collateral effects.
     jacobian = [0 inv(ξ) 0 0; -∂p[1] r -∂p[2] -∂p[3]; -∂π[1] 0 r-∂π[2] -∂π[3]; -reference.pᶜ-reference.xᶜ*∂p[1] c/ξ -reference.xᶜ*∂p[2] r-reference.xᶜ*∂p[3]]
     eigensystem = LA.eigen(jacobian)
+
     stable = findall(λ -> isreal(λ) && real(λ) < 0, eigensystem.values)
     if length(stable) != 1
         error("The no-policy benchmark requires one real stable direction; eigenvalues=$(eigensystem.values).")
@@ -59,6 +63,7 @@ function solvenopolicy(model::AbstractModel, xᶜ₀; horizon=10_000.0, displace
     condition = (u, t, integrator) -> u[1] - xᶜ₀
     callback = SciMLBase.ContinuousCallback(condition, SciMLBase.terminate!, SciMLBase.terminate!; abstol=0)
     problem = ODE.ODEProblem(dynamics, initial, (zero(r), -oftype(r, horizon)), model)
+
     trace = ODE.solve(problem; callback, abstol=tolerance, reltol=tolerance)
     if !SciMLBase.successful_retcode(trace) || abs(last(trace.u)[1] - xᶜ₀) > tolerance * max(xᶜ₀, 1.)
         error("No-policy trace failed to reach initial clean capacity: retcode=$(trace.retcode), capacity=$(last(trace.u)[1]).")

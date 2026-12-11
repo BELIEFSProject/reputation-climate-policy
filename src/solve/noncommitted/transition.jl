@@ -4,7 +4,10 @@ function solvenoncommitted(model::AbstractModel, aᶜ::F, grid::AbstractNonCommi
 end
 
 function solvenoncommitted(government::Government, model::AbstractModel, aᶜ::F, grid::AbstractNonCommittedGrid, t::AbstractVector, terminal::NonCommittedStationarySolution; tolerance=1e-7, maxiters=100, verbose=true) where F
-    terminal.converged || error("The non-committed terminal continuation has not converged.")
+    if !(terminal.converged)
+        error("The non-committed terminal continuation has not converged.")
+    end
+
     beliefs, capacities = size(grid)
     nodes, dates = beliefs * capacities, length(t)
     scale = terminal.parameters.scale
@@ -44,7 +47,7 @@ function solvenoncommitted(government::Government, model::AbstractModel, aᶜ::F
         end
         view(values, :, :, k) .= reshape(solution.u, nodes, 5) .* transpose(scale)
         physical = view(values, :, :, k)
-        noncommittedallocations!(allocations, noncommittedtaxallocation, model, grid, physical, announcements[k], reshape(view(physical, :, 5), size(grid)))
+        noncommittedallocations!(allocations, fixedstocktaxallocation, model, grid, physical, announcements[k], reshape(view(physical, :, 5), size(grid)))
         u = reshape(view(physical, :, 4), size(grid))
         gains = hiddenpolicygains(model, grid, allocations, u)
         gain[k] = max(maximum(gains[1]), maximum(gains[2]), maximum(gains[3]), zero(T))
@@ -66,7 +69,7 @@ function noncommittedevaluation(solution::NonCommittedTransition, k::Integer)
     model, grid = solution.model, solution.grid
     values = view(solution.values, :, :, k)
     ratio = reshape(view(values, :, 5), size(grid))
-    allocations = noncommittedallocations(noncommittedtaxallocation, model, grid, values, solution.aᶜ[k], ratio)
+    allocations = noncommittedallocations(fixedstocktaxallocation, model, grid, values, solution.aᶜ[k], ratio)
     q, vᵈ, vᶜ, u = map(j -> reshape(values[:, j], size(grid)), 1:4)
     gains = hiddenpolicygains(model, grid, allocations, u)
     gain = max.(gains[1], gains[2], gains[3], zero(eltype(u)))

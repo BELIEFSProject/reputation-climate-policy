@@ -26,7 +26,6 @@ end
 
 simulationfilename(name, model) = joinpath("data", "simulations", name * "-" * modelhash(model) * ".jld2")
 
-simulationfilename(name, model::FlowModel, source) = simulationfilename(name, model)
 simulationfilename(name, model::CumulativeModel, source) = joinpath(dirname(simulationfilename(name, model)), name * "-" * first(splitext(basename(source))) * ".jld2")
 
 loadprimitive(file, name, type) = type((file["parameters/$(name)/$(field)"] for field in fieldnames(type))...)
@@ -34,12 +33,16 @@ loadprimitive(file, name, type) = type((file["parameters/$(name)/$(field)"] for 
 "Read the saved primitives, selecting the household, energy and government formulations at construction."
 function loadmodel(filename)
     JLD2.jldopen(filename, "r") do file
+        if !haskey(file, "parameters/climate/m₀")
+            error("$(filename) predates the TW and GtCO₂e calibration. Recompute it with the current model.")
+        end
+
         household = loadprimitive(file, "household", haskey(file, "parameters/household/ϕ") ? Household : LinearHousehold)
         firm = loadprimitive(file, "firm", CESFirm)
         energy = haskey(file, "parameters/energy/α") ? loadprimitive(file, "energy", CESEnergy) : AdditiveEnergy()
         dirty = loadprimitive(file, "dirty", haskey(file, "parameters/dirty/ζ") ? DirtyEnergy : UnabatedDirtyEnergy)
         clean = loadprimitive(file, "clean", CleanEnergy)
-        climate = loadprimitive(file, "climate", haskey(file, "parameters/climate/β") ? CumulativeClimate : Climate)
+        climate = loadprimitive(file, "climate", CumulativeClimate)
         bank = loadprimitive(file, "bank", Bank)
         signal = loadprimitive(file, "signal", Signal)
         governmenttype = iszero(file["parameters/government/κτ"]) ? CostlessGovernment : Government
@@ -50,7 +53,10 @@ end
 
 "Save each trajectory on its own time grid, retaining domain exits and the policy source."
 function savesimulations(filename, source, ensembles, names, seed, dt)
-    ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
+    if ispath(filename)
+        error("Refusing to overwrite saved results: $(filename).")
+    end
+
     mkpath(dirname(filename))
     parameters = first(first(ensembles).u).prob.p
     JLD2.jldopen(filename, "w") do file
@@ -143,15 +149,17 @@ const comparisonhorizon = 200.
 
 function saveallocationpath!(file, group, times, allocations, carbon)
     file["$(group)/time"] = collect(times)
-    file["$(group)/sᶜ"] = carbon
+    file["$(group)/m"] = carbon
     for name in fieldnames(eltype(allocations))
         file["$(group)/$(name)"] = map(a -> getfield(a, name), allocations)
     end
 end
 
-function savecommitment(filename, parameters, solution, diagnostics, horizonchanges, meshchanges, window)
-    ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
-    solution = minimumissuance(parameters, solution)
+function savecommitment(filename, parameters, solution, diagnostics)
+    if ispath(filename)
+        error("Refusing to overwrite saved results: $(filename).")
+    end
+
     model, tail, time, cells = parameters.model, solution.tail, solution.time, solution.cells
     H = last(time)
     continuation = issuancepath(model, tail, solution.states[1, end], solution.states[4, end])
@@ -169,15 +177,15 @@ function savecommitment(filename, parameters, solution, diagnostics, horizonchan
         file["problem/horizon"] = H
         file["problem/tail"] = "Optimised constant issuance with endogenous clean investment and cumulative carbon"
         file["problem/tailissuance"] = tail.a
-        file["problem/timemethod"] = "Midpoint collocation with durations at two admissible issuance rates per interval"
+        file["problem/timemethod"] = "Right-node collocation with exact discounting of within-cell private cash flows"
         file["solution/time"] = collect(time)
         file["solution/states"] = solution.states
-        file["solution/order"] = ["xᶜ", "q", "b", "sᶜ"]
+        file["solution/order"] = ["xᶜ", "q", "b", "m"]
         file["solution/scale"] = collect(parameters.scale)
         file["solution/value"] = solution.payoff
         file["solution/path/costates"] = reduce(hcat, solution.costates)
         file["solution/path/time"] = midpoints(time)
-        file["solution/path/sᶜ"] = (solution.states[4, 1:end-1] + solution.states[4, 2:end]) / 2
+        file["solution/path/m"] = solution.states[4, 2:end]
         file["solution/path/a_low"] = map(cell -> cell.low.a, cells)
         file["solution/path/a_high"] = map(cell -> cell.high.a, cells)
         file["solution/path/lowshare"] = getproperty.(cells, :share)
@@ -192,9 +200,6 @@ function savecommitment(filename, parameters, solution, diagnostics, horizonchan
         file["diagnostics/carbonbalance"] = carbon
         file["diagnostics/hamiltoniangain"] = gain
         file["diagnostics/discountedhamiltoniangain"] = discountedgain
-        file["diagnostics/comparisonwindow"] = window
-        file["diagnostics/horizonchanges"] = horizonchanges
-        file["diagnostics/meshchanges"] = meshchanges
         saveprimitives!(file, model)
     end
     filename
@@ -238,14 +243,20 @@ noncommittedfilename(source::AbstractString) = joinpath("data", "noncommitted", 
 
 function loadannouncement(source)
     JLD2.jldopen(source, "r") do file
-        haskey(file, "solution/path/lowshare") || error("Expected an announcement from scripts/solve/committed.jl.")
+        if !haskey(file, "solution/path/lowshare")
+            error("Expected an announcement from scripts/solve/committed.jl.")
+        end
+
         announcement = IssuanceAnnouncement(file["solution/time"], file["solution/path/a_low"], file["solution/path/a_high"], file["solution/path/lowshare"], file["problem/tailissuance"])
         announcement, file["problem/startyear"], file["problem/xᶜ₀"], last(file["solution/tail/path/time"])
     end
 end
 
 function savecarbonnoncommitted(filename, solution, source, start, horizon, announcement)
-    ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
+    if ispath(filename)
+        error("Refusing to overwrite saved results: $(filename).")
+    end
+
     model, grid = solution.model, solution.grid
     mkpath(dirname(filename))
     JLD2.jldopen(filename, "w") do file
@@ -254,25 +265,31 @@ function savecarbonnoncommitted(filename, solution, source, start, horizon, anno
         file["problem/startyear"] = start
         file["problem/simulationhorizon"] = horizon
         file["problem/xᶜ₀"] = first(grid.xᶜ)
-        file["problem/sᶜ₀"] = model.climate.sᶜ₀
+        file["problem/m₀"] = model.climate.m₀
         file["problem/beliefcoordinate"] = beliefname(grid)
         file["problem/tail"] = "Stationary hidden-action equilibrium under constant committed issuance"
-        file["problem/timemethod"] = "Backward implicit Euler on a moving carbon grid"
+        file["problem/timemethod"] = "Backward implicit Euler on a moving carbon grid with duration-weighted issuance"
         file["solution/time"] = collect(solution.t)
-        file["solution/coordinate"] = collect(grid.m)
-        file["solution/φ"] = allocationbelief.(Ref(grid), eachindex(grid.m))
+        file["solution/coordinate"] = collect(grid.ℓ)
+        file["solution/φ"] = allocationbelief.(Ref(grid), eachindex(grid.ℓ))
         file["solution/xᶜ"] = collect(grid.xᶜ)
-        file["solution/sᶜ"] = reduce(hcat, map(t -> first(carboncoordinates(model, grid, t)), solution.t))
+        file["solution/m"] = reduce(hcat, map(t -> first(carboncoordinates(model, grid, t)), solution.t))
         file["solution/announcement"] = solution.aᶜ
         file["solution/announcementtime"] = announcement.time
-        file["solution/announcementrates"] = announcement.a
+        file["solution/announcementrates"] = map(a -> issuanceaverage(identity, a), announcement.a)
+        file["solution/announcementlow"] = getproperty.(announcement.a, :low)
+        file["solution/announcementhigh"] = getproperty.(announcement.a, :high)
+        file["solution/announcementshare"] = getproperty.(announcement.a, :share)
         file["solution/values"] = solution.values
-        file["solution/tail/sᶜ"] = collect(solution.tail.grid.sᶜ)
+        file["solution/tail/m"] = collect(solution.tail.grid.m)
         file["solution/tail/values"] = solution.tail.values
         file["solution/order"] = ["q", "b", "u", "τⁿᶜ/τᶜ"]
         file["solution/scale"] = collect(solution.scale)
         file["diagnostics/residuals"] = solution.residuals
         file["diagnostics/hiddengain"] = solution.gain
+        file["diagnostics/policygap"] = solution.policygap
+        file["diagnostics/interior"] = solution.interior
+        file["diagnostics/costs"] = solution.costs
         file["diagnostics/upperinvestment"] = solution.upperinvestment
         file["diagnostics/iterations"] = solution.iterations
         file["diagnostics/tailerror"] = solution.tailerror

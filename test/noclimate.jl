@@ -23,7 +23,7 @@ include("../src/solve/noclimate/observables.jl")
 
 @testset "No-climate stable branch and stationary continuation" begin
     for calibration in (Calibration(:baldwin), Calibration(:illustrative), Calibration(:illustrative; ϕ=2.), Calibration(:illustrative; kᵈ=0.2))
-        model = GeneralEquilibriumModel(calibration, AdditiveEnergy(), Climate(0.))
+        model = GeneralEquilibriumModel(calibration, AdditiveEnergy(), CumulativeClimate(0., calibration.β, calibration.m₀))
         xᶜ₀ = calibration.kᵈ * 0.46 / 3.61
         path, origin, steady = solvenoclimate(model, xᶜ₀)
         @test SciMLBase.successful_retcode(path)

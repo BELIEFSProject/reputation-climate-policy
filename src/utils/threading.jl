@@ -1,6 +1,9 @@
 "Evaluate independent points in parallel while preserving their order."
 function threadedmap(f, points::AbstractVector)
-    (Threads.nthreads() == 1 || isempty(points)) && return map(f, points)
+    if Threads.nthreads() == 1 || isempty(points)
+        return map(f, points)
+    end
+
     j = firstindex(points)
     value = f(points[j])
     results = similar(points, typeof(value))

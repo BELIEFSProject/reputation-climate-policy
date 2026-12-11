@@ -1,12 +1,3 @@
-struct AffineGridMap{T}
-    lower::T
-    upper::T
-end
-
-span(grid::AffineGridMap) = grid.upper - grid.lower
-(grid::AffineGridMap)(z) = iszero(z) ? grid.lower : isone(z) ? grid.upper : grid.lower + span(grid) * z
-normalise(x, grid::AffineGridMap) = (x - grid.lower) / span(grid)
-
 "Model interface parameterised by household and production types."
 abstract type AbstractModel{H <: AbstractHousehold, F <: AbstractFirm, E <: AbstractEnergyAggregate} end
 
@@ -41,8 +32,6 @@ function showmodel(io, object::ModelParameters, indent)
     end
 end
 
-"Select the climate formulation through model dispatch."
-const FlowModel = GeneralEquilibriumModel{H, F, E, D, CN, C} where {H, F, E, D, CN, C <: Climate}
 const CumulativeModel = GeneralEquilibriumModel{H, F, E, D, CN, C} where {H, F, E, D, CN, C <: CumulativeClimate}
 
 "Input ratio implied by the composite-energy price equation."
@@ -56,7 +45,7 @@ pricelabour(z, p, model::AbstractModel{<:LinearHousehold, <:CESFirm}) = (1 - mod
 GeneralEquilibriumModel(calibration::Calibration) = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration))
 
 function GeneralEquilibriumModel(calibration::Calibration, energy::AbstractEnergyAggregate)
-    GeneralEquilibriumModel(calibration, energy, Climate(calibration))
+    GeneralEquilibriumModel(calibration, energy, CumulativeClimate(calibration))
 end
 
 function GeneralEquilibriumModel(calibration::Calibration, energy::AbstractEnergyAggregate, climate::AbstractClimate)

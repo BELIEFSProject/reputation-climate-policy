@@ -1,7 +1,7 @@
 "The upper carbon node moves at the maximum physical emissions rate."
 function carboncoordinates(model, grid::CarbonGrid, t)
-    velocity = carbonspeed(model, grid) .* (grid.sᶜ .- first(grid.sᶜ))
-    grid.sᶜ .+ t .* velocity, velocity
+    velocity = carbonspeed(model, grid) .* (grid.m .- first(grid.m))
+    grid.m .+ t .* velocity, velocity
 end
 
 function noncommittedgeneratorprototype(grid::CarbonGrid, ::Type{T}) where T
@@ -17,124 +17,241 @@ function noncommittedgeneratorprototype(grid::CarbonGrid, ::Type{T}) where T
     SparseArrays.sparse(rows, columns, zeros(T, length(rows)), nodes, nodes)
 end
 
-function carbongenerators!(publicgenerator, governmentgenerator, model, grid, sᶜ, velocity, allocations)
+@inline function carbonrow!(system, node, index, dimensions, rates, discount)
+    i, j, k = Tuple(index)
+    nm, nx, ns = dimensions
+    left, right, investment, lower, upper = rates
+    system[node, node] = discount + (left + right + investment + lower + upper)
+    if i > 1
+        system[node, node - 1] = -left
+    end
+    if i < nm
+        system[node, node + 1] = -right
+    end
+    if j < nx
+        system[node, node + nm] = -investment
+    end
+    if k > 1
+        system[node, node - nm * nx] = -lower
+    end
+    if k < ns
+        system[node, node + nm * nx] = -upper
+    end
+end
+
+function carbonbeliefrates(model, grid, measure, policy, Δℓ, i)
+    issuanceaverage(policy) do stage
+        SA.SVector(beliefstencil(grid, model.government, measure, stage, Δℓ, model.signal, i))
+    end
+end
+
+function carbonsystems!(privatesystem, governmentsystem, model, grid, m, velocity, allocations, discount)
     nm, nx, ns = size(grid)
-    Δm = grid.m[2] - grid.m[1]
+    Δℓ = grid.ℓ[2] - grid.ℓ[1]
     @inbounds for (node, index) in enumerate(CartesianIndices(allocations))
         i, j, k = Tuple(index)
         a = allocations[node]
-        investment = j < nx ? a.allocation.investment / (grid.xᶜ[j + 1] - grid.xᶜ[j]) : zero(a.τᶜ)
-        carbon = a.allocation.e - velocity[k]
-        lower = k > 1 ? max(-carbon, zero(carbon)) / (sᶜ[k] - sᶜ[k - 1]) : zero(carbon)
-        upper = k < ns ? max(carbon, zero(carbon)) / (sᶜ[k + 1] - sᶜ[k]) : zero(carbon)
-        for (generator, measure) in ((publicgenerator, Val(:public)), (governmentgenerator, Val(:noncommitted)))
-            left, right = beliefstencil(grid, model.government, measure, a, Δm, model.signal, i)
-            generator[node, node] = -(left + right + investment + lower + upper)
-            if i > 1
-                generator[node, node - 1] = left
-            end
-            if i < nm
-                generator[node, node + 1] = right
-            end
-            if j < nx
-                generator[node, node + nm] = investment
-            end
-            if k > 1
-                generator[node, node - nm * nx] = lower
-            end
-            if k < ns
-                generator[node, node + nm * nx] = upper
-            end
-        end
+        investment = j < nx ? a.low.allocation.investment / (grid.xᶜ[j + 1] - grid.xᶜ[j]) : zero(velocity[k])
+        carbon = issuanceaverage(stage -> stage.allocation.e, a) - velocity[k]
+        lower = k > 1 ? max(-carbon, zero(carbon)) / (m[k] - m[k - 1]) : zero(carbon)
+        upper = k < ns ? max(carbon, zero(carbon)) / (m[k + 1] - m[k]) : zero(carbon)
+        left, right = carbonbeliefrates(model, grid, Val(:public), a, Δℓ, i)
+        carbonrow!(privatesystem, node, index, (nm, nx, ns), (left, right, investment, lower, upper), discount)
+        left, right = carbonbeliefrates(model, grid, Val(:noncommitted), a, Δℓ, i)
+        carbonrow!(governmentsystem, node, index, (nm, nx, ns), (left, right, investment, lower, upper), discount)
     end
 end
 
 @inline function carbonbeliefslope(u, grid, i, node)
-    (i == 1 || i == length(grid.m)) && return zero(eltype(u))
-    (u[node + 1] - u[node]) / (grid.m[i + 1] - grid.m[i])
+    if i == 1 || i == length(grid.ℓ)
+        return zero(eltype(u))
+    end
+
+    (u[node + 1] - u[node]) / (grid.ℓ[i + 1] - grid.ℓ[i])
 end
 
-function carbonallocations!(allocations, ratios, model, grid, values, sᶜ, aᶜ)
-    u = view(values, :, 3)
+function carbonratios!(ratios, grid, u, government::Government, signal)
+    for (node, index) in enumerate(CartesianIndices(size(grid)))
+        ratios[node] = noncommittedratio(carbonbeliefslope(u, grid, index[1], node), government, signal)
+    end
+end
+
+carbonratios!(ratios, grid, u, ::CostlessGovernment, signal) = nothing
+
+function carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ, nodes)
     indices = CartesianIndices(allocations)
-    Threads.@threads for node in eachindex(allocations)
+    @inbounds for node in nodes
         i, j, k = Tuple(indices[node])
-        ∂ₘu = carbonbeliefslope(u, grid, i, node)
-        ratio = noncommittedratio(∂ₘu, model.government, model.signal)
-        a = noncommittedtaxallocation(model, allocationbelief(grid, i), grid.xᶜ[j], values[node, 1], values[node, 2], sᶜ[k], aᶜ, ratio)
-        allocations[node] = a
-        ratios[node] = ratio
+        allocations[node] = carbonallocation(model, allocationbelief(grid, i), grid.xᶜ[j], values[node, 1], values[node, 2], m[k], aᶜ, ratios[node])
     end
 end
 
-"Gain from the best hidden levy when production, emissions and the filter are frozen."
-function carbonhiddengain(model, grid, allocations, u)
-    gain = zero(eltype(u))
-    for (node, index) in enumerate(CartesianIndices(allocations))
-        a = allocations[node]
-        ∂ₘu = carbonbeliefslope(u, grid, index[1], node)
-        slope = levyloading(grid, a, model.signal) * ∂ₘu
-        upper = permitprice(0., a.allocation.pᵈ, model.dirty)
-        τ = clamp(slope / model.government.κτ, zero(upper), upper)
-        gain = max(gain, slope * (τ - a.τⁿᶜ) + policycost(a.τⁿᶜ, model.government) - policycost(τ, model.government))
+function carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ)
+    nodes = length(allocations)
+    threads = Threads.nthreads()
+    if threads == 1
+        carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ, 1:nodes)
+        return nothing
     end
-    gain
+
+    block = cld(nodes, threads)
+    Threads.@threads for firstnode in 1:block:nodes
+        lastnode = min(firstnode + block - 1, nodes)
+        carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ, firstnode:lastnode)
+    end
+    nothing
+end
+
+carbontaxed(policy) = max(policy.low.τᶜ, policy.high.τᶜ) > 32eps(one(policy.share))
+
+function carbonlevygain(government::Government, slope, τ, τᶜ)
+    best = clamp(slope / government.κτ, zero(τᶜ), τᶜ)
+    slope * (best - τ) + policycost(τ, government) - policycost(best, government)
+end
+
+carbonlevygain(::CostlessGovernment, slope, τ, τᶜ) = max(-slope * τ, slope * (τᶜ - τ))
+
+carbonpolicyslope(::Government, ratio, slope) = zero(slope)
+carbonpolicyslope(::CostlessGovernment, ratio, slope) = abs(ratio - clamp(ratio + slope, 0., 1.))
+
+"Check the frozen-filter deviation and the vanishing-cost policy inequalities."
+function carbonpolicychecks(model, grid, allocations, u, ratios, scale, tolerance)
+    gain, gap = zero(eltype(u)), zero(eltype(u))
+    interior = 0
+    for (node, index) in enumerate(CartesianIndices(allocations))
+        policy = allocations[node]
+        if !carbontaxed(policy)
+            ratios[node] = 0.
+            continue
+        end
+
+        ratio = ratios[node]
+        ∂ℓu = carbonbeliefslope(u, grid, index[1], node)
+        if !iszero(model.signal.ϵ)
+            gap = max(gap, carbonpolicyslope(model.government, ratio, ∂ℓu / scale))
+        end
+        interior += tolerance < ratio < 1 - tolerance
+        for a in (policy.low, policy.high)
+            slope = levyloading(grid, a, model.signal) * ∂ℓu
+            gain = max(gain, carbonlevygain(model.government, slope, a.τⁿᶜ, a.τᶜ))
+        end
+    end
+    gain, gap, interior
+end
+
+function checkcarbonlevy(::Government, gain, tolerance)
+    if !(gain <= tolerance)
+        error("The hidden-levy gain exceeds tolerance: $(gain).")
+    end
+end
+
+checkcarbonlevy(::CostlessGovernment, gain, tolerance) = nothing
+
+struct CarbonOperator{M,G,A,S}
+    model::M
+    grid::G
+    allocations::A
+    privatesystem::S
+    governmentsystem::S
+end
+
+function carbonoperator(model, grid, initial, policy)
+    sample = carbonallocation(model, 0., first(grid.xᶜ), initial[1, 1], initial[1, 2], first(grid.m), policy, 0.)
+    allocations = Array{typeof(sample)}(undef, size(grid))
+    privatesystem = noncommittedgeneratorprototype(grid, eltype(initial))
+    for node in axes(privatesystem, 1)
+        privatesystem[node, node] = 1.
+    end
+    governmentsystem = copy(privatesystem)
+    CarbonOperator(model, grid, allocations, privatesystem, governmentsystem)
+end
+
+"Fill flows + rate * next - (r + rate - generator) * current."
+function (operator::CarbonOperator)(residual, current, ratio, next, rate, aᶜ, m, velocity)
+    @unpack model, grid, allocations, privatesystem, governmentsystem = operator
+    discount = model.household.r + rate
+    government = model.government
+    carbonallocations!(allocations, ratio, model, grid, current, m, aᶜ)
+    carbonsystems!(privatesystem, governmentsystem, model, grid, m, velocity, allocations, discount)
+
+    LA.mul!(view(residual, :, 1:2), privatesystem, view(current, :, 1:2))
+    LA.mul!(view(residual, :, 3), governmentsystem, view(current, :, 3))
+    @inbounds for node in eachindex(allocations)
+        a = allocations[node]
+        pᶜ = issuanceaverage(stage -> stage.allocation.pᶜ, a)
+        profit = issuanceaverage(stage -> collateralprofit(model, stage.allocation), a)
+        payoff = issuanceaverage(stage -> governmentpayoff(stage.allocation.welfare, stage.τⁿᶜ, government), a)
+        residual[node, 1] = (pᶜ + rate * next[node, 1]) - residual[node, 1]
+        residual[node, 2] = (profit + rate * next[node, 2]) - residual[node, 2]
+        residual[node, 3] = (payoff + rate * next[node, 3]) - residual[node, 3]
+    end
+    nothing
+end
+
+function carbondiagnostics(model, grid, allocations, current, ratio, scale, gap, iterations, tolerance)
+    gain, policygap, interior = carbonpolicychecks(model, grid, allocations, view(current, :, 3), ratio, scale[3], sqrt(tolerance))
+    investment = maximum(a -> a.low.allocation.investment, view(allocations, :, length(grid.xᶜ), :))
+    checkcarbonlevy(model.government, gain, tolerance)
+    if !(investment <= tolerance)
+        error("Investment reaches the upper capacity boundary: $(investment). Increase the capacity domain.")
+    end
+    CarbonSliceDiagnostics(gap, gain, policygap, investment, interior, iterations)
+end
+
+struct CarbonPolicySolver{O,S,V,F,T,R}
+    operator::O
+    scale::S
+    residual::V
+    change::V
+    privatefactor::F
+    governmentfactor::F
+    tolerance::T
+    maxiters::Int
+    relaxation::R
 end
 
 "Solve (r + rate - generator) values = flows + rate * next. The stationary tail has rate = 0."
-function carbonsolver(model, grid, scale, initial; tolerance=1e-7, maxiters=120, relaxation=0.7)
-    r, government = model.household.r, model.government
-    T = eltype(initial)
-    sample = noncommittedtaxallocation(model, 0., first(grid.xᶜ), initial[1, 1], initial[1, 2], first(grid.sᶜ), 0., 0.)
-    allocations = Array{typeof(sample)}(undef, size(grid))
-    publicgenerator = noncommittedgeneratorprototype(grid, T)
-    governmentgenerator, privatesystem, governmentsystem = copy(publicgenerator), copy(publicgenerator), copy(publicgenerator)
-    privatefactor = LA.lu(discountedgenerator!(privatesystem, publicgenerator, one(T)))
-    governmentfactor = LA.lu(discountedgenerator!(governmentsystem, governmentgenerator, one(T)))
-    rhs, residual = similar(initial, prod(size(grid)), 3), similar(initial, prod(size(grid)), 3)
-    nx = length(grid.xᶜ)
-    function solve!(current, ratio, next, rate, aᶜ, sᶜ, velocity)
-        discount = r + rate
-        for iteration in 1:maxiters
-            carbonallocations!(allocations, ratio, model, grid, current, sᶜ, aᶜ)
-            carbongenerators!(publicgenerator, governmentgenerator, model, grid, sᶜ, velocity, allocations)
-            discountedgenerator!(privatesystem, publicgenerator, discount)
-            discountedgenerator!(governmentsystem, governmentgenerator, discount)
-            @inbounds for node in eachindex(allocations)
-                a = allocations[node]
-                rhs[node, 1] = a.allocation.pᶜ + rate * next[node, 1]
-                rhs[node, 2] = collateralprofit(model, a.allocation) + rate * next[node, 2]
-                rhs[node, 3] = governmentpayoff(a.allocation.welfare, a.τⁿᶜ, government) + rate * next[node, 3]
-            end
-            LA.mul!(view(residual, :, 1:2), privatesystem, view(current, :, 1:2))
-            LA.mul!(view(residual, :, 3), governmentsystem, view(current, :, 3))
-            residual .= rhs .- residual
-            gap = SA.SVector(ntuple(j -> maximum(abs, view(residual, :, j)) / (r * scale[j]), 3))
-            if maximum(gap) <= tolerance
-                gain = carbonhiddengain(model, grid, allocations, view(current, :, 3))
-                investment = maximum(a -> a.allocation.investment, view(allocations, :, nx, :))
-                gain <= tolerance || error("The hidden-levy gain exceeds tolerance: $(gain).")
-                investment <= tolerance || error("Investment reaches the upper capacity boundary: $(investment). Increase the capacity domain.")
-                return gap, gain, investment, iteration
-            end
-            privatechange = LA.lu!(privatefactor, privatesystem) \ view(residual, :, 1:2)
-            governmentchange = LA.lu!(governmentfactor, governmentsystem) \ view(residual, :, 3)
-            view(current, :, 1:2) .+= relaxation .* privatechange
-            view(current, :, 3) .+= relaxation .* governmentchange
+function carbonsolver(model, grid, scale, initial, policy; tolerance=1e-7, maxiters=120, relaxation=0.7)
+    operator = carbonoperator(model, grid, initial, policy)
+    @unpack privatesystem, governmentsystem = operator
+    residual = similar(initial, prod(size(grid)), 3)
+    CarbonPolicySolver(operator, scale, residual, similar(residual), LA.lu(privatesystem), LA.lu(governmentsystem), tolerance, maxiters, relaxation)
+end
+
+function (solver::CarbonPolicySolver)(current, ratio, next, rate, aᶜ, m, velocity)
+    @unpack operator, scale, residual, change, privatefactor, governmentfactor, tolerance, maxiters, relaxation = solver
+    @unpack model, grid, allocations, privatesystem, governmentsystem = operator
+    r = model.household.r
+    private, u = view(current, :, 1:2), view(current, :, 3)
+    privatechange, governmentchange = view(change, :, 1:2), view(change, :, 3)
+    privateresidual, governmentresidual = view(residual, :, 1:2), view(residual, :, 3)
+
+    gap = oftype(r, Inf)
+    for iteration in 1:maxiters
+        carbonratios!(ratio, grid, u, model.government, model.signal)
+        operator(residual, current, ratio, next, rate, aᶜ, m, velocity)
+        gaps = SA.SVector(ntuple(j -> maximum(abs, view(residual, :, j)) / (r * scale[j]), 3))
+        gap = maximum(gaps)
+        if gap <= tolerance
+            return carbondiagnostics(model, grid, allocations, current, ratio, scale, gaps, iteration, tolerance)
         end
-        gap = maximum(j -> maximum(abs, view(residual, :, j)) / (r * scale[j]), 1:3)
-        error("Non-committed valuation failed at issuance $(aᶜ) and implicit rate $(rate). Scaled residual $(gap) after $(maxiters) iterations.")
+
+        LA.ldiv!(privatechange, LA.lu!(privatefactor, privatesystem), privateresidual)
+        LA.ldiv!(governmentchange, LA.lu!(governmentfactor, governmentsystem), governmentresidual)
+        private .+= relaxation .* privatechange
+        u .+= relaxation .* governmentchange
     end
+    error("Non-committed valuation failed at issuance $(aᶜ) and implicit rate $(rate). Scaled residual $(gap) after $(maxiters) iterations.")
 end
 
 function carboninitial(model, grid, a, nodes, weights)
     tail = issuancecontinuation(model, a, first(grid.xᶜ))
-    values = zeros(eltype(grid.sᶜ), prod(size(grid)), 4)
+    values = zeros(eltype(grid.m), prod(size(grid)), 4)
     indices = LinearIndices(size(grid))
     Threads.@threads for j in eachindex(grid.xᶜ)
-        for k in eachindex(grid.sᶜ)
-            private = first(issuancevalue(model, tail, grid.xᶜ[j], grid.sᶜ[k], nodes, weights))
-            for i in eachindex(grid.m)
+        for k in eachindex(grid.m)
+            private = first(issuancevalue(model, tail, grid.xᶜ[j], grid.m[k], nodes, weights))
+            for i in eachindex(grid.ℓ)
                 values[indices[i, j, k], 1:3] .= private
             end
         end
@@ -144,67 +261,102 @@ end
 
 function carbonpolicies(grid::CarbonGrid, values, fields)
     map(fields) do j
-        FI.linear_interp((grid.m, grid.xᶜ, grid.sᶜ), reshape(view(values, :, j), size(grid)); extrap=FI.ClampExtrap())
+        FI.linear_interp((grid.ℓ, grid.xᶜ, grid.m), reshape(view(values, :, j), size(grid)); extrap=FI.ClampExtrap())
     end
 end
 
 function carbonterminal(tail::CarbonNonCommittedTail, grid)
     policies = carbonpolicies(tail.grid, tail.values, (1, 2, 3, 4))
-    points = collect(Iterators.product(grid.m, grid.xᶜ, grid.sᶜ))
-    values = threadedmap(p -> SA.SVector(map(itp -> itp(p), policies)), vec(points))
-    Matrix(transpose(reduce(hcat, values)))
+    indices = CartesianIndices(size(grid))
+    values = similar(tail.values, length(indices), length(policies))
+    Threads.@threads for node in 1:length(indices)
+        i, j, k = Tuple(indices[node])
+        point = (grid.ℓ[i], grid.xᶜ[j], grid.m[k])
+        for field in eachindex(policies)
+            values[node, field] = policies[field](point)
+        end
+    end
+    values
 end
 
-function solvecarbontail(model, grid::CarbonGrid, a, nodes, weights; kwargs...)
-    initial = carboninitial(model, grid, a, nodes, weights)
+carbontailguess(model, grid, policy, nodes, weights) = carboninitial(model, grid, policy.low, nodes, weights)
+carbontailguess(model, grid, policy, nodes, weights, previous::CarbonNonCommittedTransition) = carbonterminal(previous.tail, grid)
+
+function solvecarbontail(solver, model, grid::CarbonGrid, policy::IssuanceMix, nodes, weights, previous...; kwargs...)
+    initial = carbontailguess(model, grid, policy, nodes, weights, previous...)
     scale = SA.SVector(model.clean.c, maximum(abs, view(initial, :, 2)), maximum(abs, view(initial, :, 3)))
-    solve! = carbonsolver(model, grid, scale, initial; kwargs...)
-    solve!(view(initial, :, 1:3), view(initial, :, 4), initial, 0., a, grid.sᶜ, zero.(grid.sᶜ))
-    CarbonNonCommittedTail(grid, initial), scale
+    solve! = solver(model, grid, scale, initial, policy; kwargs...)
+    diagnostics = solve!(view(initial, :, 1:3), view(initial, :, 4), initial, 0., policy, grid.m, zero.(grid.m))
+    CarbonNonCommittedTail(grid, initial, diagnostics), scale
+end
+
+function carbonsliceguess!(current, ratio, next, k)
+    copyto!(current, next)
+    fill!(ratio, 0.)
+end
+
+function carbonsliceguess!(current, ratio, next, k, previous::CarbonNonCommittedTransition)
+    copyto!(current, view(previous.values, :, 1:3, k))
+    copyto!(ratio, view(previous.values, :, 4, k))
+end
+
+function solvecarbonpath(solver, model, announcement, grid, t, nodes, weights, costs, guess...; tailtolerance=5e-5, verbose=true, kwargs...)
+    H, r = last(t), model.household.r
+    mᴴ, velocity = carboncoordinates(model, grid, H)
+    match = CarbonGrid(grid.ℓ, grid.xᶜ, mᴴ)
+    Δs = mᴴ[2] - mᴴ[1]
+    drift = model.dirty.η * model.dirty.kᵈ
+    a = announcement(H)
+    tailgrid = n -> CarbonGrid(grid.ℓ, grid.xᶜ, range(first(mᴴ); step=Δs, length=length(mᴴ) + ceil(Int, n * drift / (r * Δs))))
+    coarse, _ = solvecarbontail(solver, model, tailgrid(8), a, nodes, weights, guess...; kwargs...)
+    tail, scale = solvecarbontail(solver, model, tailgrid(10), a, nodes, weights, guess...; kwargs...)
+    terminal = carbonterminal(tail, match)
+    previous = carbonterminal(coarse, match)
+    tailerror = maximum(abs, (terminal[:, 1:3] .- previous[:, 1:3]) ./ transpose(scale))
+    if !(tailerror <= tailtolerance)
+        error("The non-committed continuation is sensitive to the upper carbon boundary: $(tailerror).")
+    end
+
+    if verbose
+        @info "Non-committed continuation" issuance=a.low carbonboundary=last(tail.grid.m) tailerror
+    end
+
+    T = eltype(terminal)
+    dates = length(t)
+    values = Array{T}(undef, size(terminal)..., dates)
+    values[:, :, end] .= terminal
+    policy = announcement.(t)
+    aᶜ = map(a -> issuanceaverage(identity, a), policy)
+    residuals, gain, policygap, upperinvestment = zeros(T, 3, dates), zeros(T, dates), zeros(T, dates), zeros(T, dates)
+    interior, iterations = zeros(Int, dates), zeros(Int, dates)
+    lastslice = tail.diagnostics
+    residuals[:, end] .= lastslice.residual
+    gain[end], policygap[end], upperinvestment[end] = lastslice.gain, lastslice.policygap, lastslice.upperinvestment
+    interior[end], iterations[end] = lastslice.interior, lastslice.iterations
+
+    m = similar(mᴴ)
+    solve! = solver(model, grid, scale, terminal, first(policy); kwargs...)
+    for k in (dates - 1):-1:1
+        @. m = grid.m + t[k] * velocity
+        next, current = view(values, :, 1:3, k + 1), view(values, :, 1:3, k)
+        ratio = view(values, :, 4, k)
+        carbonsliceguess!(current, ratio, next, k, guess...)
+        rate = inv(t[k + 1] - t[k])
+        slice = solve!(current, ratio, next, rate, policy[k], m, velocity)
+        residuals[:, k] .= slice.residual
+        gain[k], policygap[k], upperinvestment[k] = slice.gain, slice.policygap, slice.upperinvestment
+        interior[k], iterations[k] = slice.interior, slice.iterations
+        if verbose && (k == dates - 1 || k == 1 || k % 10 == 0)
+            @info "Non-committed backward equilibrium" t=t[k] iterations=iterations[k] residual=maximum(slice.residual) hidden=gain[k]
+        end
+    end
+    CarbonNonCommittedTransition(model, grid, t, aᶜ, values, scale, residuals, gain, policygap, upperinvestment, interior, iterations, tail, tailerror, T.(costs))
 end
 
 function solvenoncommitted(model::CumulativeModel, announcement::IssuanceAnnouncement, grid::CarbonGrid, t, nodes, weights; kwargs...)
     solvenoncommitted(model.government, model, announcement, grid, t, nodes, weights; kwargs...)
 end
 
-function solvenoncommitted(::CostlessGovernment, model::CumulativeModel, announcement, grid, t, nodes, weights; kwargs...)
-    error("The hidden-action solver requires positive implementation costs. A costless government needs an equilibrium selection.")
-end
-
-function solvenoncommitted(::Government, model, announcement, grid, t, nodes, weights; tailtolerance=5e-5, verbose=true, kwargs...)
-    H, r = last(t), model.household.r
-    sᶜ, _ = carboncoordinates(model, grid, H)
-    match = CarbonGrid(grid.m, grid.xᶜ, sᶜ)
-    Δs = sᶜ[2] - sᶜ[1]
-    drift = model.dirty.η * model.dirty.kᵈ
-    a = announcement(H)
-    tailgrid = n -> CarbonGrid(grid.m, grid.xᶜ, range(first(sᶜ); step=Δs, length=length(sᶜ) + ceil(Int, n * drift / (r * Δs))))
-    coarse, _ = solvecarbontail(model, tailgrid(8), a, nodes, weights; kwargs...)
-    tail, scale = solvecarbontail(model, tailgrid(10), a, nodes, weights; kwargs...)
-    terminal = carbonterminal(tail, match)
-    previous = carbonterminal(coarse, match)
-    tailerror = maximum(abs, (terminal[:, 1:3] .- previous[:, 1:3]) ./ transpose(scale))
-    tailerror <= tailtolerance || error("The non-committed continuation is sensitive to the upper carbon boundary: $(tailerror).")
-    verbose && @info "Non-committed continuation" issuance=a carbonboundary=last(tail.grid.sᶜ) tailerror
-
-    T = eltype(terminal)
-    dates = length(t)
-    values = Array{T}(undef, size(terminal)..., dates)
-    values[:, :, end] .= terminal
-    aᶜ = announcement.(t)
-    residuals, gain, upperinvestment = zeros(T, 3, dates), zeros(T, dates), zeros(T, dates)
-    iterations = zeros(Int, dates)
-    solve! = carbonsolver(model, grid, scale, terminal; kwargs...)
-    for k in (dates - 1):-1:1
-        sᶜ, velocity = carboncoordinates(model, grid, t[k])
-        next, current = view(values, :, 1:3, k + 1), view(values, :, 1:3, k)
-        copyto!(current, next)
-        rate = inv(t[k + 1] - t[k])
-        gap, gain[k], upperinvestment[k], iterations[k] = solve!(current, view(values, :, 4, k), next, rate, aᶜ[k], sᶜ, velocity)
-        residuals[:, k] .= gap
-        if verbose && (k == dates - 1 || k == 1 || k % 10 == 0)
-            @info "Non-committed backward equilibrium" t=t[k] iterations=iterations[k] residual=maximum(gap) hidden=gain[k]
-        end
-    end
-    CarbonNonCommittedTransition(model, grid, t, aᶜ, values, scale, residuals, gain, upperinvestment, iterations, tail, tailerror)
+function solvenoncommitted(government::Government, model, announcement, grid, t, nodes, weights; kwargs...)
+    solvecarbonpath(carbonsolver, model, announcement, grid, t, nodes, weights, [government.κτ]; kwargs...)
 end

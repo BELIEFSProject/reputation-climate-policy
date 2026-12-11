@@ -32,12 +32,15 @@ beliefstencil(::NonCommittedGrid, government, measure, a, step, signal, i) = bel
 levyloading(::NonCommittedGrid, a, signal) = signal.ϵ / signal.σ * a.σφ
 levyloading(::AbstractLogitGrid, a, signal) = (signal.ϵ / signal.σ)^2 * (a.τᶜ - a.τⁿᶜ)
 
-"The public log odds have Itô drift (φ-1/2)σm² although φ itself is a martingale."
+"The public log odds have Itô drift (φ-1/2)σℓ² although φ itself is a martingale."
 function beliefstencil(grid::AbstractLogitGrid, ::AbstractGovernment, ::Val{:public}, a, step, signal, i)
-    (i == 1 || i == length(grid.m)) && return zero(a.τᶜ), zero(a.τᶜ)
-    σm = signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ)
-    drift = (belief(grid, i) - one(σm) / 2) * σm^2
-    diffusion = σm^2 / (2step^2)
+    if i == 1 || i == length(grid.ℓ)
+        return zero(a.τᶜ), zero(a.τᶜ)
+    end
+
+    σℓ = signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ)
+    drift = (belief(grid, i) - one(σℓ) / 2) * σℓ^2
+    diffusion = σℓ^2 / (2step^2)
     diffusion + max(-drift, zero(drift)) / step, diffusion + max(drift, zero(drift)) / step
 end
 
@@ -46,22 +49,25 @@ logitdrift(::Val{:departure}, a, signal) = -(signal.ϵ / signal.σ)^2 * (a.τᶜ
 logitdrift(::Val{:deviation}, a, signal) = (signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ))^2 / 2
 
 "A hidden levy changes upward logit rates; the midpoint drift and physical volatility remain frozen."
-function beliefstencil(grid::AbstractLogitGrid, ::Government, measure::Union{Val{:noncommitted}, Val{:departure}, Val{:deviation}}, a, step, signal, i)
-    (i == 1 || i == length(grid.m)) && return zero(a.τᶜ), zero(a.τᶜ)
-    σm = signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ)
+function beliefstencil(grid::AbstractLogitGrid, ::AbstractGovernment, measure::Union{Val{:noncommitted}, Val{:departure}, Val{:deviation}}, a, step, signal, i)
+    if i == 1 || i == length(grid.ℓ)
+        return zero(a.τᶜ), zero(a.τᶜ)
+    end
+
+    σℓ = signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ)
     downward = levyloading(grid, a, signal) * (a.τᶜ + a.τⁿᶜ) / 2
-    diffusion = σm^2 / (2step^2)
+    diffusion = σℓ^2 / (2step^2)
     diffusion + downward / step, diffusion + (downward + logitdrift(measure, a, signal)) / step
 end
 
 noncommittedlevy(grid::NonCommittedGrid, i, τᶜ, derivative, government::Government, signal) = noncommittedlevy(belief(grid, i), τᶜ, derivative, government, signal)
 
-function noncommittedratio(∂ₘu, government::Government, signal)
-    weight = (signal.ϵ / signal.σ)^2 * max(∂ₘu, zero(∂ₘu))
+function noncommittedratio(∂ℓu, government::Government, signal)
+    weight = (signal.ϵ / signal.σ)^2 * max(∂ℓu, zero(∂ℓu))
     weight / (government.κτ + weight)
 end
 
-noncommittedlevy(::AbstractLogitGrid, i, τᶜ, ∂ₘu, government::Government, signal) = τᶜ * noncommittedratio(∂ₘu, government, signal)
+noncommittedlevy(::AbstractLogitGrid, i, τᶜ, ∂ℓu, government::Government, signal) = τᶜ * noncommittedratio(∂ℓu, government, signal)
 
 "Monotone state generator for valuation measures and frozen hidden deviations."
 function noncommittedgenerator(measure::Val, model, grid, allocations)

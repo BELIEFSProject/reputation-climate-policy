@@ -11,24 +11,26 @@ governmentfile, reputationfile, startyear = ARGS
 start = parse(Int, startyear)
 figurefile = joinpath("figures", "simulations", first(splitext(basename(reputationfile))) * "-beliefs")
 outputs = (figurefile * ".png", figurefile * ".pdf")
-any(ispath, outputs) && error("Refusing to overwrite saved figures: $(figurefile).")
+if any(ispath, outputs)
+    error("Refusing to overwrite saved figures: $(figurefile).")
+end
 
 ## Read saved beliefs
 function beliefpaths(filename, government)
     JLD2.jldopen(filename, "r") do file
         group = file["solution/$(government)"]
-        row = findfirst(==("m"), file["solution/order"])
+        row = findfirst(==("ℓ"), file["solution/order"])
         map(keys(group)) do name
             group["$(name)/time"], group["$(name)/states"][row, :]
         end
     end
 end
 
-logistic(m) = inv(1 + exp(-m))
+logistic(ℓ) = inv(1 + exp(-ℓ))
 
 function beliefs(paths, times)
-    hcat(map(paths) do (t, m)
-        interpolate = FI.linear_interp(t, m)
+    hcat(map(paths) do (t, ℓ)
+        interpolate = FI.linear_interp(t, ℓ)
         logistic.(interpolate.(times))
     end...)
 end
@@ -36,7 +38,7 @@ end
 types = ("noncommitted", "committed")
 typepaths = map(government -> beliefpaths(governmentfile, government), types)
 noncommitted = beliefpaths(reputationfile, "noncommitted")
-priors = sort(unique([logistic(first(m)) for (_, m) in noncommitted]))
+priors = sort(unique([logistic(first(ℓ)) for (_, ℓ) in noncommitted]))
 priorpaths = map(φ -> filter(path -> logistic(first(last(path))) == φ, noncommitted), priors)
 support = minimum(last(t) for paths in (typepaths..., priorpaths...) for (t, _) in paths)
 times = filter(t -> t <= support, first(first(noncommitted)))

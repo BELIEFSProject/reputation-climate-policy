@@ -8,51 +8,67 @@ end
 
 "Uniform log-odds and capacity grid; outer rows match the known-type continuations."
 struct LogitGrid{T, TM <: AbstractVector{T}, TX <: AbstractVector{T}} <: AbstractLogitGrid
-    m::TM
+    ℓ::TM
     xᶜ::TX
 end
 
 "Uniform log odds, clean capacity and the physical carbon nodes at the initial date."
 struct CarbonGrid{TM <: AbstractVector, TX <: AbstractVector, TS <: AbstractVector} <: AbstractLogitGrid
-    m::TM
+    ℓ::TM
     xᶜ::TX
-    sᶜ::TS
+    m::TS
 end
 
 beliefnodes(grid::NonCommittedGrid) = grid.φ
-beliefnodes(grid::AbstractLogitGrid) = grid.m
+beliefnodes(grid::AbstractLogitGrid) = grid.ℓ
 beliefname(::NonCommittedGrid) = "φ"
-beliefname(::AbstractLogitGrid) = "m"
+beliefname(::AbstractLogitGrid) = "ℓ"
 Base.size(grid::AbstractNonCommittedGrid) = (length(beliefnodes(grid)), length(grid.xᶜ))
-Base.size(grid::CarbonGrid) = (length(grid.m), length(grid.xᶜ), length(grid.sᶜ))
-carbonspeed(model, grid::CarbonGrid) = model.dirty.η * model.dirty.kᵈ / (last(grid.sᶜ) - first(grid.sᶜ))
+Base.size(grid::CarbonGrid) = (length(grid.ℓ), length(grid.xᶜ), length(grid.m))
+carbonspeed(model, grid::CarbonGrid) = model.dirty.η * model.dirty.kᵈ / (last(grid.m) - first(grid.m))
 
-function logistic(m)
-    if m < zero(m)
-        weight = exp(m)
-        return weight / (one(m) + weight)
+function logistic(ℓ)
+    if ℓ < zero(ℓ)
+        weight = exp(ℓ)
+        return weight / (one(ℓ) + weight)
     end
-    inv(one(m) + exp(-m))
+    inv(one(ℓ) + exp(-ℓ))
 end
 
 belief(grid::NonCommittedGrid, i) = grid.φ[i]
-belief(grid::AbstractLogitGrid, i) = logistic(grid.m[i])
+belief(grid::AbstractLogitGrid, i) = logistic(grid.ℓ[i])
 allocationbelief(grid::NonCommittedGrid, i) = belief(grid, i)
 
 "Outer logit rows match known-type continuations; interior allocations use the finite posterior."
 function allocationbelief(grid::AbstractLogitGrid, i)
-    i == 1 && return zero(eltype(grid.m))
-    i == length(grid.m) && return one(eltype(grid.m))
+    if i == 1
+        return zero(eltype(grid.ℓ))
+    end
+
+    if i == length(grid.ℓ)
+        return one(eltype(grid.ℓ))
+    end
+
     belief(grid, i)
 end
 
-"Stationary policy and values in physical carbon coordinates."
-struct CarbonNonCommittedTail{G,V}
-    grid::G
-    values::V
+struct CarbonSliceDiagnostics{V,T}
+    residual::V
+    gain::T
+    policygap::T
+    upperinvestment::T
+    interior::Int
+    iterations::Int
 end
 
-"Physical columns (q,b,u,τⁿᶜ/τᶜ) at each calendar date, with m varying fastest."
+"Stationary policy and values in physical carbon coordinates."
+struct CarbonNonCommittedTail{G,V,D}
+    grid::G
+    values::V
+    diagnostics::D
+end
+
+"Physical columns (q,b,u,τⁿᶜ/τᶜ) at each calendar date, with ℓ varying fastest."
 struct CarbonNonCommittedTransition{M,G,TT,A,V,S,R,D,I,P,T}
     model::M
     grid::G
@@ -62,10 +78,13 @@ struct CarbonNonCommittedTransition{M,G,TT,A,V,S,R,D,I,P,T}
     scale::S
     residuals::R
     gain::D
+    policygap::D
     upperinvestment::D
+    interior::I
     iterations::I
     tail::P
     tailerror::T
+    costs::D
 end
 
 struct NonCommittedAllocation{T, A}
@@ -84,7 +103,7 @@ struct FullDepartureSolution{T, G, A}
     vᶜ::Matrix{T}
     u::Matrix{T}
     allocations::Matrix{A}
-    ∂u::Matrix{T} # Derivative in the grid coordinate: φ or m.
+    ∂u::Matrix{T} # Derivative in the grid coordinate: φ or ℓ.
     gain::Matrix{T}
     residuals::SA.SVector{4, T}
     iterations::Int

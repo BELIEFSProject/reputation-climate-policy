@@ -89,12 +89,12 @@ end
 end
 
 @inline function committedstate(u::SA.StaticVector{10})
-    xᶜ, q, vᵈ, vᶜ, sᶜ, λxᶜ, λq, λvᵈ, λvᶜ, λsᶜ = u
-    (; xᶜ, q, vᵈ, vᶜ, sᶜ, λxᶜ, λq, λvᵈ, λvᶜ, λsᶜ)
+    xᶜ, q, vᵈ, vᶜ, m, λxᶜ, λq, λvᵈ, λvᶜ, λm = u
+    (; xᶜ, q, vᵈ, vᶜ, m, λxᶜ, λq, λvᵈ, λvᶜ, λm)
 end
 
-@inline function cumulativecommittedstate(; xᶜ, q, vᵈ, vᶜ, sᶜ, λxᶜ, λq, λvᵈ, λvᶜ, λsᶜ)
-    SA.SVector(xᶜ, q, vᵈ, vᶜ, sᶜ, λxᶜ, λq, λvᵈ, λvᶜ, λsᶜ)
+@inline function cumulativecommittedstate(; xᶜ, q, vᵈ, vᶜ, m, λxᶜ, λq, λvᵈ, λvᶜ, λm)
+    SA.SVector(xᶜ, q, vᵈ, vᶜ, m, λxᶜ, λq, λvᵈ, λvᶜ, λm)
 end
 
 @inline function flowcommittedstate(; xᶜ, q, vᵈ, vᶜ, λxᶜ, λq, λvᵈ, λvᶜ)
@@ -102,11 +102,6 @@ end
 end
 
 "Solve a positive scalar market-clearing equation using log coordinates."
-function committedroot(residual, initial)
-    problem = Roots.ZeroProblem(z -> residual(exp(z)), log(initial))
-    exp(Roots.solve!(Roots.init(problem, Roots.Order1(), Roots.Bisection())))
-end
-
 productionallocation(model, z, vᵈ, vᶜ) = productionallocation(model, z, collateral(model.bank, vᵈ, vᶜ))
 
 productionallocation(model, z, b) = collateralproduction(model, z, b, 0.)
@@ -140,25 +135,25 @@ function collateralproduction(model, z, b, smoothing)
     ProductionAllocation(SA.SVector(z, n, p, z * n, output, nz, nb, pz, pb, xz, xb, yz, yb))
 end
 
-committedallocationat(model::FlowModel, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a) = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, 0.)
+committedallocationat(model::CumulativeModel, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a) = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, 0.)
 
-committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a, sᶜ) = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, cleaninvestment(q, model.clean), dirtyabatement(τ, xᵈ, model.dirty), sᶜ)
+committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a, m) = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, cleaninvestment(q, model.clean), dirtyabatement(τ, xᵈ, model.dirty), m)
 
-committedallocationat(model::FlowModel, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a, investment, h) = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, investment, h, 0.)
+committedallocationat(model::CumulativeModel, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a, investment, h) = committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production, xᵈ, τ, a, investment, h, 0.)
 
-function committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a, investment, h, sᶜ)
+function committedallocationat(model, xᶜ, vᵈ, vᶜ, q, production::ProductionAllocation, xᵈ, τ, a, investment, h, m)
     b = collateral(model.bank, vᵈ, vᶜ)
-    CommittedAllocation(SA.SVector(allocationvalues(model, xᶜ, b, q, production, xᵈ, τ, a, investment, h, sᶜ, (vᵈ, vᶜ))...))
+    CommittedAllocation(SA.SVector(allocationvalues(model, xᶜ, b, q, production, xᵈ, τ, a, investment, h, m, (vᵈ, vᶜ))...))
 end
 
-function collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, a, investment, h, sᶜ)
-    CollateralAllocation(promote(allocationvalues(model, xᶜ, b, q, production, xᵈ, τ, a, investment, h, sᶜ, (b,))...)...)
+function collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, a, investment, h, m)
+    CollateralAllocation(promote(allocationvalues(model, xᶜ, b, q, production, xᵈ, τ, a, investment, h, m, (b,))...)...)
 end
 
-function allocationvalues(model, xᶜ, b, q, production, xᵈ, τ, a, investment, h, sᶜ, values::Tuple)
+function allocationvalues(model, xᶜ, b, q, production, xᵈ, τ, a, investment, h, m, values::Tuple)
     @unpack household, firm, bank, dirty, clean = model
     @unpack z, n, p, x, y = production
-    welfare = w(n, xᵈ, h, investment, xᶜ, y, household, dirty, clean, model.government, model.climate, sᶜ)
+    welfare = w(n, xᵈ, h, investment, xᶜ, y, household, dirty, clean, model.government, model.climate, m)
     pᵈ, pᶜ = p .* energymarginals(xᵈ, xᶜ, model.energy)
     profit = dirtyprofit(pᵈ, τ, xᵈ, h, dirty)
     payoff = governmentpayoff(welfare, τ, model.government)
@@ -169,38 +164,38 @@ function allocationvalues(model, xᶜ, b, q, production, xᵈ, τ, a, investment
 end
 
 "Payoff, clean price and dirty profit derivatives with respect to (xᶜ,vᵈ,vᶜ,a)."
-function committedderivatives(model::FlowModel, allocation)
-    ∂w, ∂p, ∂π, ∂e = committedderivatives(model, allocation, 0.)
+function committedderivatives(model::CumulativeModel, allocation)
+    ∂w, ∂p, ∂π, ∂e = committedderivatives(model, allocation, model.climate.m₀)
     ∂w, ∂p, ∂π
 end
 
-function committedderivatives(model, allocation, sᶜ::Real)
+function committedderivatives(model, allocation, m::Real)
     active = allocation.τ > 0. || allocation.a <= allocation.e
     capacity = allocation.xᵈ >= model.dirty.kᵈ
-    committedderivatives(model, allocation, dirtyresponses(model.dirty, active, capacity), sᶜ)
+    committedderivatives(model, allocation, dirtyresponses(model.dirty, active, capacity), m)
 end
 
-function committedderivatives(model::FlowModel, allocation, responses::Tuple)
-    ∂w, ∂p, ∂π, ∂e = committedderivatives(model, allocation, responses, 0.)
+function committedderivatives(model::CumulativeModel, allocation, responses::Tuple)
+    ∂w, ∂p, ∂π, ∂e = committedderivatives(model, allocation, responses, model.climate.m₀)
     ∂w, ∂p, ∂π
 end
 
-function committedderivatives(model, allocation, responses::Tuple, sᶜ)
+function committedderivatives(model, allocation, responses::Tuple, m)
     wd, wc = collateralweights(model.bank)
     b = collateral(model.bank, allocation.vᵈ, allocation.vᶜ)
-    map(collateralderivatives(model, allocation, b, responses, sᶜ)) do gradient
+    map(collateralderivatives(model, allocation, b, responses, m)) do gradient
         SA.SVector(gradient[1], wd * gradient[2], wc * gradient[2], gradient[3])
     end
 end
 
-function collateralderivatives(model, allocation::CollateralAllocation, sᶜ)
+function collateralderivatives(model, allocation::CollateralAllocation, m)
     active = allocation.τ > 0. || allocation.a <= allocation.e
     capacity = allocation.xᵈ >= model.dirty.kᵈ
-    collateralderivatives(model, allocation, allocation.b, dirtyresponses(model.dirty, active, capacity), sᶜ)
+    collateralderivatives(model, allocation, allocation.b, dirtyresponses(model.dirty, active, capacity), m)
 end
 
 "Payoff, clean price, dirty profit and emissions derivatives in (xᶜ,b,a)."
-function collateralderivatives(model, allocation, b, responses::Tuple, sᶜ, smoothing=0.)
+function collateralderivatives(model, allocation, b, responses::Tuple, m, smoothing=0.)
     @unpack household, dirty = model
     production = collateralproduction(model, allocation.z, b, smoothing)
     χ, issuancesupply, τp, τa = responses
@@ -218,8 +213,7 @@ function collateralderivatives(model, allocation, b, responses::Tuple, sᶜ, smo
     ∂h = abatementresponse(∂τ, dirty)
     ∂e = dirty.η * ∂xᵈ - ∂h
     ∂y = production.yz * ∂z + SA.SVector(0., production.yb, 0.)
-    damage, ∂ed, _ = damages(allocation.e, sᶜ, model.climate)
-    ∂w = (1 - damage) * ∂y - household.ν * allocation.n^inversefrisch(household) * ∂n - model.government.υ * allocation.xᵈ * ∂xᵈ - marginalabatementcost(allocation.h, dirty) * ∂h - ∂ed * allocation.y * ∂e - model.government.κτ * allocation.τ * ∂τ
+    ∂w = d(m, model.climate) * ∂y - household.ν * allocation.n^inversefrisch(household) * ∂n - model.government.υ * allocation.xᵈ * ∂xᵈ - marginalabatementcost(allocation.h, dirty) * ∂h - model.government.κτ * allocation.τ * ∂τ
     ∂π = allocation.xᵈ * ∂pᵈ - allocation.e * ∂τ
     ∂w, ∂pᶜ, ∂π, ∂e
 end

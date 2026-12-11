@@ -8,6 +8,9 @@ import Roots
 import StaticArrays as SA
 import FastInterpolations as FI
 import FastGaussQuadrature
+import ADTypes
+import FiniteDiff
+import NonlinearSolve
 import SciMLBase
 import OrdinaryDiffEq as ODE
 
@@ -27,6 +30,7 @@ includet("../../src/agents/banking.jl")
 includet("../../src/agents/government.jl")
 includet("../../src/solve/equilibrium.jl")
 includet("../../src/solve/model.jl")
+includet("../../src/utils.jl")
 includet("../../src/solve/committed/equilibrium.jl")
 includet("../../src/solve/committed/ces.jl")
 includet("../../src/solve/committed/dynamics.jl")
@@ -37,6 +41,7 @@ includet("../../src/solve/noncommitted/types.jl")
 includet("../../src/solve/noncommitted/equilibrium.jl")
 includet("../../src/solve/noncommitted/operator.jl")
 includet("../../src/solve/noncommitted/carbon.jl")
+includet("../../src/solve/noncommitted/singular.jl")
 includet("../../src/utils/threading.jl")
 includet("../../src/utils/saving.jl")
 includet("../../src/utils/arguments.jl")
@@ -49,32 +54,38 @@ source = get(options, :source) do
     xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
     committedfilename(model, xᶜ₀)
 end
-isfile(source) || error("Committed announcement not found: $(source). Run scripts/solve/committed.jl with the same calibration.")
+if !isfile(source)
+    error("Committed announcement not found: $(source). Run scripts/solve/committed.jl with the same calibration.")
+end
+
 model = loadmodel(source)
 announcement, start, xᶜ₀, horizon = loadannouncement(source)
 filename = noncommittedfilename(source)
-ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
+if ispath(filename)
+    error("Refusing to overwrite saved results: $(filename).")
+end
 
 ## Grid
-sᶜ₀ = model.climate.sᶜ₀
-xmax = 1.15 * max(xᶜ₀, issuancereference(model, minimum(announcement.a)).xᶜ, issuancereference(model, model.dirty.η * model.dirty.kᵈ).xᶜ)
-m = range(-8., 8.; length=17)
-xᶜ = range(xᶜ₀, xmax; length=21)
-sᶜ = range(sᶜ₀, sᶜ₀ + 10 * model.dirty.η * model.dirty.kᵈ; length=13)
-grid = CarbonGrid(m, xᶜ, sᶜ)
+m₀ = model.climate.m₀
+amin = minimum(a -> iszero(a.share) ? a.high : a.low, announcement.a)
+xmax = 1.15 * max(xᶜ₀, issuancereference(model, amin).xᶜ, issuancereference(model, model.dirty.η * model.dirty.kᵈ).xᶜ)
+ℓ = range(-8., 8., 31)
+xᶜ = range(xᶜ₀, xmax, 32)
+m = range(m₀, m₀ + 10 * model.dirty.η * model.dirty.kᵈ, 33)
+grid = CarbonGrid(ℓ, xᶜ, m)
 t = announcementmesh(announcement, 2.)
-nodes, weights = FastGaussQuadrature.gausslaguerre(48)
+nodes, weights = defaultquadrature
 
 ## Solve
 @info "Solving the non-committed response" source horizon=last(t) grid=size(grid) dates=length(t) threads=Threads.nthreads()
 solution = solvenoncommitted(model, announcement, grid, t, nodes, weights)
 
 ## Diagnostics
-i = argmin(abs.(m))
+i = argmin(abs.(ℓ))
 q, b, u, ratio = view(solution.values, i, :, 1)
-initial = noncommittedtaxallocation(model, belief(grid, i), xᶜ₀, q, b, sᶜ₀, solution.aᶜ[1], ratio)
-@info "Non-committed initial allocation" φ=belief(grid, i) q b u τᶜ=initial.τᶜ τⁿᶜ=initial.τⁿᶜ emissions=initial.allocation.e
-@info "Non-committed equilibrium checks" residual=maximum(solution.residuals) gain=maximum(solution.gain) upperinvestment=maximum(solution.upperinvestment)
+initial = carbonallocation(model, belief(grid, i), xᶜ₀, q, b, m₀, announcement(first(t)), ratio)
+@info "Non-committed initial allocation" φ=belief(grid, i) q b u τᶜ=issuanceaverage(a -> a.τᶜ, initial) τⁿᶜ=issuanceaverage(a -> a.τⁿᶜ, initial) emissions=issuanceaverage(a -> a.allocation.e, initial)
+@info "Non-committed equilibrium checks" residual=maximum(solution.residuals) gain=maximum(solution.gain) policygap=maximum(solution.policygap) interior=sum(solution.interior) upperinvestment=maximum(solution.upperinvestment)
 
 ## Save
 savecarbonnoncommitted(filename, solution, source, start, horizon, announcement)

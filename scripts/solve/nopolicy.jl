@@ -4,6 +4,7 @@ using Revise
 import ArgParse
 import SHA
 import Roots
+import FastGaussQuadrature
 import JLD2
 import StaticArrays as SA
 import FastInterpolations as FI
@@ -23,6 +24,7 @@ includet("../../src/agents/banking.jl")
 includet("../../src/agents/government.jl")
 includet("../../src/solve/equilibrium.jl")
 includet("../../src/solve/model.jl")
+includet("../../src/utils.jl")
 includet("../../src/solve/committed/equilibrium.jl")
 includet("../../src/solve/committed/ces.jl")
 includet("../../src/solve/committed/dynamics.jl")
@@ -37,12 +39,14 @@ calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
 xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
 filename = nopolicyfilename(model, xᶜ₀)
-ispath(filename) && error("Refusing to overwrite saved results: $(filename).")
+if ispath(filename)
+    error("Refusing to overwrite saved results: $(filename).")
+end
 
 ## Solve
 a = model.dirty.η * model.dirty.kᵈ
 tail = issuancecontinuation(model, a, xᶜ₀)
-path = issuancepath(model, tail, xᶜ₀, model.climate.sᶜ₀)
+path = issuancepath(model, tail, xᶜ₀, model.climate.m₀)
 
 ## Save
 times = 0.:0.25:max(comparisonhorizon, 14 / model.household.r)
@@ -53,7 +57,7 @@ JLD2.jldopen(filename, "w") do file
     file["problem/parameterhash"] = modelhash(model)
     file["problem/startyear"] = startyear
     file["problem/xᶜ₀"] = xᶜ₀
-    file["solution/order"] = ["xᶜ", "q", "b", "sᶜ"]
+    file["solution/order"] = ["xᶜ", "q", "b", "m"]
     saveallocationpath!(file, "solution/path", times, allocations, map(last, states))
     saveprimitives!(file, model)
 end

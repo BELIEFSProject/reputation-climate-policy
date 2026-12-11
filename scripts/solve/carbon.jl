@@ -32,6 +32,7 @@ includet("../../src/agents/banking.jl")
 includet("../../src/agents/government.jl")
 includet("../../src/solve/equilibrium.jl")
 includet("../../src/solve/model.jl")
+includet("../../src/utils.jl")
 includet("../../src/solve/committed/equilibrium.jl")
 includet("../../src/solve/committed/ces.jl")
 includet("../../src/solve/committed/dynamics.jl")
@@ -48,13 +49,13 @@ xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
 
 ## Solve
 # Climate parameters are illustrative in normalised emissions units; only γᵀ follows Dietz–Venmans.
-@info "Cumulative-carbon climate" curvature=model.climate.γ response=model.climate.β initialcarbon=model.climate.sᶜ₀ initialwarming=model.climate.β*model.climate.sᶜ₀
+@info "Cumulative-carbon climate" curvature=model.climate.γ response=model.climate.β initialcarbon=model.climate.m₀ initialwarming=model.climate.β*model.climate.m₀
 horizon, step = 10., 10.
 nodes = 11
-τguess = 0.1
+τguess = 0.1 * model.dirty.γᵈ * model.dirty.kᵈ / model.dirty.η
 quadraturenodes, weights = FastGaussQuadrature.gausslaguerre(48)
 parameters = CumulativeCommittedParameters(model, xᶜ₀, quadraturenodes, weights)
-reference = committedstationary(model, τguess, model.climate.sᶜ₀)
+reference = committedstationary(model, τguess, model.climate.m₀)
 scale = committedscale(parameters, reference)
 guess = if haskey(options, :source)
     previousguess, previousscale = loadcommittedguess(options[:source])
@@ -70,12 +71,20 @@ solution, scale, history = solvecommitted(parameters, guess, scale, horizon, ste
 states = map(u -> SA.SVector{10}(u) .* scale, solution.u)
 initial, terminal = first(states), last(states)
 allocations = map(u -> first(committedpolicy(model, u)), states)
-feasibility = max(committedfeasibility(solution, scale, model), maximum(-diff(map(u -> u[5], states))) / scale[5], abs(initial[5] - model.climate.sᶜ₀) / scale[5])
-feasibility <= 1e-6 || error("The cumulative-carbon path violates economic feasibility: $(feasibility).")
+feasibility = max(committedfeasibility(solution, scale, model), maximum(-diff(map(u -> u[5], states))) / scale[5], abs(initial[5] - model.climate.m₀) / scale[5])
+if !(feasibility <= 1e-6)
+    error("The cumulative-carbon path violates economic feasibility: $(feasibility).")
+end
+
 valuations, valuationresiduals = committedvaluation(solution, scale, model; tolerance=1e-6)
 carbonresiduals = committedcarbonbalance(solution, scale, parameters; tolerance=1e-6)
-maximum(abs, valuationresiduals) <= 1e-3 || error("Private discounted cash-flow errors exceed 1e-3 in scaled units.")
-maximum(abs, carbonresiduals) <= 1e-3 || error("Carbon accumulation or shadow-value residuals exceed 1e-3 in scaled units.")
+if !(maximum(abs, valuationresiduals) <= 1e-3)
+    error("Private discounted cash-flow errors exceed 1e-3 in scaled units.")
+end
+
+if !(maximum(abs, carbonresiduals) <= 1e-3)
+    error("Carbon accumulation or shadow-value residuals exceed 1e-3 in scaled units.")
+end
 
 # Check the infinite continuation with twice as many quadrature nodes, without another BVP solve.
 finenodes, fineweights = FastGaussQuadrature.gausslaguerre(96)
@@ -83,7 +92,10 @@ fineparameters = CumulativeCommittedParameters(model, xᶜ₀, finenodes, finewe
 tail = cumulativetail(parameters, terminal[1], terminal[3], terminal[2], terminal[5])
 finetail = cumulativetail(fineparameters, terminal[1], terminal[3], terminal[2], terminal[5])
 tailerror = max(abs(tail[6] - finetail[6]) / (scale[1] * scale[6]), maximum(abs.((tail[3] - finetail[3]) ./ SA.SVector(scale[6], scale[8], scale[7]))), abs(tail[7] - finetail[7]) / scale[10])
-tailerror <= 1e-7 || error("The carbon continuation needs more quadrature nodes: scaled discrepancy=$(tailerror).")
+if !(tailerror <= 1e-7)
+    error("The carbon continuation needs more quadrature nodes: scaled discrepancy=$(tailerror).")
+end
+
 Printf.@printf("Horizon %.1f years; xc: %.6f → %.6f; carbon: %.6f → %.6f\n", solution.prob.p.horizon, initial[1], terminal[1], initial[5], terminal[5])
 Printf.@printf("Scaled BVP residual %.3e; feasibility %.3e; private valuation %.3e; carbon balance %.3e; carbon valuation %.3e; tail quadrature %.3e\n", maximum(abs, solution.resid), feasibility, maximum(abs, valuationresiduals), carbonresiduals[1], carbonresiduals[2], tailerror)
 
@@ -104,7 +116,7 @@ if isinteractive()
     times = solution.t .* solution.prob.p.horizon
     CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=15, linewidth=2)
     carbonfigure = CairoMakie.Figure(size=(1200, 700))
-    labels = (L"x_c\;[\mathrm{capacity}]", L"q\;[\mathrm{value}/\mathrm{capacity}]", L"s_c\;[\mathrm{cumulative\ emissions}]", L"\tau\;[\mathrm{value}/\mathrm{emissions}]", L"e\;[\mathrm{emissions}/\mathrm{year}]", L"-\lambda_{s_c}\;[\mathrm{value}/\mathrm{emissions}]")
+    labels = (L"x_c\;[\mathrm{TW}]", L"q\;[\mathrm{GDP}/\mathrm{TW}]", L"m\;[\mathrm{GtCO_2e}]", L"\tau\;[\mathrm{GDP}/\mathrm{GtCO_2e}]", L"e\;[\mathrm{GtCO_2e}/\mathrm{year}]", L"-\lambda_m\;[\mathrm{GDP}/\mathrm{GtCO_2e}]")
     paths = (map(u -> u[1], states), map(u -> u[2], states), map(u -> u[5], states), map(a -> a.τ, allocations), map(a -> a.e, allocations), map(u -> -u[10], states))
     for j in eachindex(paths)
         axis = CairoMakie.Axis(carbonfigure[fld(j - 1, 3) + 1, mod(j - 1, 3) + 1]; xlabel="Calendar time (years)", ylabel=labels[j])

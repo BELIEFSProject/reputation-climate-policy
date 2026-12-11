@@ -4,6 +4,7 @@ using Revise
 import ArgParse
 import SHA
 import Roots
+import FastGaussQuadrature
 import Optim
 import Printf
 import StaticArrays as SA
@@ -31,6 +32,7 @@ includet("../../src/agents/government.jl")
 includet("../../src/solve/equilibrium.jl")
 includet("../../src/solve/model.jl")
 includet("../../src/utils/arguments.jl")
+includet("../../src/utils.jl")
 includet("../../src/solve/committed/equilibrium.jl")
 includet("../../src/solve/committed/ces.jl")
 includet("../../src/solve/noncommitted/types.jl")
@@ -43,12 +45,12 @@ includet("../../src/solve/noncommitted/stationary.jl")
 options = parseparameterarguments(ARGS)
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration)
-aᶜ = 0.10 # Illustrative constant issuance; no commitment problem is reoptimised here.
+aᶜ = 0.10 * model.dirty.η * model.dirty.kᵈ # Illustrative constant issuance.
 
 ## Numerical inputs
 # Positive implementation costs identify a regular policy at every node; no singular mask is imposed.
 φ = range(0., 1., 101)
-xᶜ = range(0.05, 3., 102)
+xᶜ = range(0.05, 3., 102) .* model.dirty.kᵈ
 grid = NonCommittedGrid(φ, xᶜ)
 tolerance = 1e-7
 
@@ -77,13 +79,13 @@ equations = reshape(residual, length(grid.φ), length(grid.xᶜ), 5)
 ## Figures
 fields = (candidate.ratio, evaluation.q, evaluation.u, evaluation.∂u, map(a -> a.allocation.μ, evaluation.allocations), log10.(max.(dropdims(maximum(abs, equations; dims=3); dims=3), eps(eltype(residual)))))
 titles = ("Non-committed levy / committed levy", "Clean marginal value", "Government payoff", "Reputation derivative", "Credit multiplier", "Largest scaled equation residual (log10)")
-units = (L"\tau^{nc}/\tau^c", L"[\mathrm{value}/\mathrm{capacity}]", L"[\mathrm{value}]", L"[\mathrm{value}]", L"[\mathrm{year}^{-1}]", L"\log_{10}|\mathrm{residual}|")
+units = (L"\tau^{nc}/\tau^c", L"[\mathrm{GDP}/\mathrm{TW}]", L"[\mathrm{value}]", L"[\mathrm{value}]", L"[\mathrm{year}^{-1}]", L"\log_{10}|\mathrm{residual}|")
 CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=16)
 stationaryfigure = CairoMakie.Figure(size=(1200, 1100))
 CairoMakie.Label(stationaryfigure[0, 1:4], candidate.converged ? "Stationary CES model with implementation costs" : "Stationary trial: equilibrium checks failed"; fontsize=21)
 for k in 1:6
     row, column = fld(k - 1, 2) + 1, 2mod(k - 1, 2) + 1
-    axis = CairoMakie.Axis(stationaryfigure[row, column]; xlabel=L"\phi", ylabel=L"x_c\;[\mathrm{capacity}]", title=titles[k])
+    axis = CairoMakie.Axis(stationaryfigure[row, column]; xlabel=L"\phi", ylabel=L"x_c\;[\mathrm{TW}]", title=titles[k])
     limits = k == 1 ? (0., 1.) : extrema(fields[k])
     limits = k == 4 ? (-max(maximum(abs, fields[k]), tolerance), max(maximum(abs, fields[k]), tolerance)) : limits
     limits = limits[1] == limits[2] ? (limits[1] - 1, limits[2] + 1) : limits

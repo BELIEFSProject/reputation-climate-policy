@@ -6,15 +6,20 @@ import LaTeXStrings: @L_str
 source = only(ARGS)
 figurefile = joinpath("figures", "committed", first(splitext(basename(source))) * "-path")
 outputs = (figurefile * ".png", figurefile * ".pdf")
-any(ispath, outputs) && error("Refusing to overwrite saved figures: $(figurefile).")
+if any(ispath, outputs)
+    error("Refusing to overwrite saved figures: $(figurefile).")
+end
 
 ## Read saved path
-states = ("xᶜ", "q", "b", "sᶜ")
+states = ("xᶜ", "q", "b", "m")
 flows = ("a", "τ", "e", "investment")
 names = (states..., flows...)
-labels = (L"x_c\;[\mathrm{capacity}]", L"q\;[\mathrm{value}/\mathrm{capacity}]", L"b\;[\mathrm{value}]", L"s_c\;[\mathrm{emissions}]", L"a\;[\mathrm{emissions}/\mathrm{year}]", L"\tau\;[\mathrm{value}/\mathrm{emissions}]", L"e\;[\mathrm{emissions}/\mathrm{year}]", L"\dot{x}_c\;[\mathrm{capacity}/\mathrm{year}]")
+labels = (L"x_c\;[\mathrm{TW}]", L"q\;[\mathrm{GDP}/\mathrm{TW}]", L"b\;[\mathrm{value}]", L"m\;[\mathrm{GtCO_2e}]", L"a\;[\mathrm{GtCO_2e}/\mathrm{year}]", L"\tau\;[\mathrm{GDP}/\mathrm{GtCO_2e}]", L"e\;[\mathrm{GtCO_2e}/\mathrm{year}]", L"\dot{x}_c\;[\mathrm{TW}/\mathrm{year}]")
 dates, after, transition, continuation = JLD2.jldopen(source, "r") do file
-    haskey(file, "solution/tail/path/time") || error("Expected a result from scripts/solve/committed.jl.")
+    if !haskey(file, "solution/tail/path/time")
+        error("Expected a result from scripts/solve/committed.jl.")
+    end
+
     start = file["problem/startyear"]
     order, nodes = file["solution/order"], file["solution/states"]
     stocks = map(name -> nodes[findfirst(==(name), order), :], states)

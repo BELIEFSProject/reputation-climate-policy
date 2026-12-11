@@ -84,10 +84,6 @@ marginalabatementcost(h, de::UnabatedDirtyEnergy) = zero(h)
 abatementresponse(x, de::DirtyEnergy) = x / de.ζ
 abatementresponse(x, de::UnabatedDirtyEnergy) = zero(x)
 
-"Positive normalisation of distance to the zero-levy boundary."
-taxgap(τ, de::DirtyEnergy) = τ / de.ζ
-taxgap(τ, de::UnabatedDirtyEnergy) = τ * de.η^2 / de.γᵈ
-
 function dirtyresponses(de::DirtyEnergy, active, capacity)
     χ = capacity ? zero(de.γᵈ) : inv(de.γᵈ + (active ? de.ζ * de.η^2 : zero(de.γᵈ)))
     d = active && !capacity ? de.ζ * de.η * χ : zero(χ)
@@ -97,7 +93,10 @@ function dirtyresponses(de::DirtyEnergy, active, capacity)
 end
 
 function dirtyresponses(de::UnabatedDirtyEnergy, active, capacity)
-    active && return zero(de.γᵈ), inv(de.η), inv(de.η), -de.γᵈ / de.η^2
+    if active
+        return zero(de.γᵈ), inv(de.η), inv(de.η), -de.γᵈ / de.η^2
+    end
+
     capacity ? (zero(de.γᵈ), zero(de.γᵈ), zero(de.γᵈ), zero(de.γᵈ)) : (inv(de.γᵈ), zero(de.γᵈ), zero(de.γᵈ), zero(de.γᵈ))
 end
 

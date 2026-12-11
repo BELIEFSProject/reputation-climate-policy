@@ -36,7 +36,7 @@ end
 
 committedcleanprofitgradient(xᶜ, pᶜ, ∂p) = xᶜ * ∂p + SA.SVector(pᶜ, 0., 0., 0.)
 
-function committedprivatedynamics(model, state, allocation, ∂w, ∂p, ∂π, ∂e = zero(∂p), λsᶜ = zero(state.λq))
+function committedprivatedynamics(model, state, allocation, ∂w, ∂p, ∂π, ∂e = zero(∂p), λm = zero(state.λq))
     r, clean = model.household.r, model.clean
     (; xᶜ, q, vᵈ, vᶜ, λxᶜ, λq, λvᵈ, λvᶜ) = state
     investment = allocation.investment
@@ -45,10 +45,10 @@ function committedprivatedynamics(model, state, allocation, ∂w, ∂p, ∂π, �
     q̇ = r * q - allocation.pᶜ
     v̇ᵈ = r * vᵈ - allocation.profit
     v̇ᶜ = r * vᶜ - cleanprofit(allocation.pᶜ, xᶜ, investment, clean)
-    λ̇xᶜ = r * λxᶜ - ∂w[1] + λq * ∂p[1] + λvᵈ * ∂π[1] + λvᶜ * ∂πᶜ[1] - λsᶜ * ∂e[1]
+    λ̇xᶜ = r * λxᶜ - ∂w[1] + λq * ∂p[1] + λvᵈ * ∂π[1] + λvᶜ * ∂πᶜ[1] - λm * ∂e[1]
     λ̇q = q > clean.c ? ((1 - λvᶜ) * q - λxᶜ) / clean.ξ : 0.
-    λ̇vᵈ = -∂w[2] + λq * ∂p[2] + λvᵈ * ∂π[2] + λvᶜ * ∂πᶜ[2] - λsᶜ * ∂e[2]
-    λ̇vᶜ = -∂w[3] + λq * ∂p[3] + λvᵈ * ∂π[3] + λvᶜ * ∂πᶜ[3] - λsᶜ * ∂e[3]
+    λ̇vᵈ = -∂w[2] + λq * ∂p[2] + λvᵈ * ∂π[2] + λvᶜ * ∂πᶜ[2] - λm * ∂e[2]
+    λ̇vᶜ = -∂w[3] + λq * ∂p[3] + λvᵈ * ∂π[3] + λvᶜ * ∂πᶜ[3] - λm * ∂e[3]
     flowcommittedstate(; xᶜ = ẋᶜ, q = q̇, vᵈ = v̇ᵈ, vᶜ = v̇ᶜ, λxᶜ = λ̇xᶜ, λq = λ̇q, λvᵈ = λ̇vᵈ, λvᶜ = λ̇vᶜ)
 end
 

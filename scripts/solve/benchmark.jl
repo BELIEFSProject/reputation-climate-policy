@@ -40,7 +40,7 @@ household = Household(calibration)
 firm = CESFirm(calibration)
 dirty = DirtyEnergy(calibration)
 clean = CleanEnergy(calibration)
-climate = Climate(0.)
+climate = CumulativeClimate(0., calibration.β, calibration.m₀)
 bank = Bank(calibration)
 signal = Signal(calibration)
 government = Government(calibration)
@@ -58,7 +58,7 @@ times = range(0., max(-origin, 150.); length=501)
 allocations = map(t -> noclimateallocation(origin + t <= 0. ? solution(origin + t) : ū, model), times)
 reference = noclimateallocation(ū, model)
 # Quantities and numeraire values are normalised; flows are annual.
-labels = (L"q\;[\mathrm{value}/\mathrm{capacity}]", L"x_c\;[\mathrm{capacity}]", L"x\;[\mathrm{energy}/\mathrm{year}]", L"p\;[\mathrm{value}/\mathrm{energy}]", L"z\;[\mathrm{energy}/\mathrm{labour}]", L"n\;[\mathrm{labour}/\mathrm{year}]", L"\omega\;[\mathrm{value}/\mathrm{labour}]", L"y\;[\mathrm{value}/\mathrm{year}]", L"x_d\;[\mathrm{energy}/\mathrm{year}]", L"\dot{x}_c\;[\mathrm{capacity}/\mathrm{year}]", L"e\;[\mathrm{emissions}/\mathrm{year}]", L"L\;[\mathrm{value}]", L"\pi_d\;[\mathrm{value}/\mathrm{year}]", L"\pi_c\;[\mathrm{value}/\mathrm{year}]", L"w\;[\mathrm{value}/\mathrm{year}]")
+labels = (L"q\;[\mathrm{GDP}/\mathrm{TW}]", L"x_c\;[\mathrm{TW}]", L"x\;[\mathrm{TW}]", L"p\;[\mathrm{GDP}/\mathrm{TW}]", L"z\;[\mathrm{energy}/\mathrm{labour}]", L"n\;[\mathrm{labour}/\mathrm{year}]", L"\omega\;[\mathrm{value}/\mathrm{labour}]", L"y\;[\mathrm{value}/\mathrm{year}]", L"x_d\;[\mathrm{TW}]", L"\dot{x}_c\;[\mathrm{TW}/\mathrm{year}]", L"e\;[\mathrm{GtCO_2e}/\mathrm{year}]", L"L\;[\mathrm{value}]", L"\pi_d\;[\mathrm{value}/\mathrm{year}]", L"\pi_c\;[\mathrm{value}/\mathrm{year}]", L"w\;[\mathrm{value}/\mathrm{year}]")
 colour, referencecolour = "#0072B2", "#666666"
 
 CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=15, linewidth=2)

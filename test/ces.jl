@@ -1,5 +1,6 @@
 using Test
 import Roots
+import FastGaussQuadrature
 import Optim
 import StaticArrays as SA
 import LinearAlgebra as LA
@@ -25,6 +26,7 @@ include("../src/agents/banking.jl")
 include("../src/agents/government.jl")
 include("../src/solve/equilibrium.jl")
 include("../src/solve/model.jl")
+include("../src/utils.jl")
 include("../src/solve/committed/equilibrium.jl")
 include("../src/solve/committed/ces.jl")
 include("../src/solve/committed/dynamics.jl")
@@ -84,12 +86,13 @@ end
     @test noncommittedlevy(0., 0.2, 1., model.government, model.signal) == 0
     @test noncommittedlevy(1., 0.2, 1., model.government, model.signal) == 0
     @test noncommittedlevy(0.5, 0.2, -1., model.government, model.signal) == 0
-    grid = NonCommittedGrid(range(0., 1., 5), range(0.05, 3., 9))
-    pooling = evaluatenoncommitted(model, 0.1, fill(0.1, size(grid)), grid; verbose=false)
+    grid = NonCommittedGrid(range(0., 1., 5), range(0.05, 3., 9) .* baldwinpower)
+    aᶜ = 0.1 * baldwinemissions
+    pooling = evaluatenoncommitted(model, aᶜ, fill(aᶜ, size(grid)), grid; verbose=false)
     @test maximum(pooling.residuals) <= 1e-8
     @test maximum(pooling.gain) > 1e-5
     @test pooling.gain[1, :] ≈ map(a -> policycost(a.τⁿᶜ, model.government), pooling.allocations[1, :])
-    @test maximum(a -> abs(a.allocation.pᵈ - a.allocation.pᶜ), pooling.allocations) > 0.01
+    @test maximum(a -> abs(a.allocation.pᵈ - a.allocation.pᶜ), pooling.allocations) > 0.01 / baldwinpower
 end
 
 @testset "CES implicit derivatives and stationary tail" begin
@@ -107,7 +110,7 @@ end
         @test ∂p[j] ≈ (ar.pᶜ - al.pᶜ) / 2e-5 rtol=2e-4 atol=1e-7
         @test ∂π[j] ≈ (ar.profit - al.profit) / 2e-5 rtol=2e-4 atol=1e-7
     end
-    reference = committedstationary(model, 0.03)
+    reference = committedstationary(model, 0.03 / baldwinemissions)
     inputs = [reference.xᶜ, reference.vᵈ, reference.q]
     tail, ∂f, ∂g, ∂τ = committedtail(model, inputs...)
     @test tail.pᶜ ≈ model.household.r * inputs[3]
@@ -123,11 +126,11 @@ end
     end
 end
 
-@testset "Brent Hamiltonian maximisation includes both policy bounds" begin
+@testset "Hamiltonian maximisation with a carbon costate" begin
     model = GeneralEquilibriumModel(Calibration())
     allocation, ∂w, ∂p, ∂π = committedpolicy(model, 0.4, 0.6, 3., 4.5, 0., 0., 0.)
-    @test 0 < allocation.a < model.dirty.η * model.dirty.kᵈ
-    @test 0 < allocation.h < model.dirty.η * allocation.xᵈ
+    @test allocation.τ == allocation.h == 0.
+    @test allocation.a >= allocation.e
     @test 0 < allocation.xᵈ < model.dirty.kᵈ
     @test abs(∂w[4]) < 1e-7
     left = committedallocation(model, 0.4, 0.6, 3., 4.5, allocation.a - 1e-5)
@@ -142,7 +145,7 @@ end
     for u in trials
         selected, ∂w, ∂p, ∂π = committedpolicy(model, u[1], u[3], u[4], u[2], u[6], u[7], u[8])
         @test selected.τ == 0.
-        @test selected.a == model.dirty.η * model.dirty.kᵈ
+        @test selected.a >= selected.e - 1e-8
         value = committedhamiltonian(selected, u[6], u[7], u[8])
         for issuance in range(0., selected.e, 17)
             alternative = committedallocation(model, u[1], u[3], u[4], u[2], issuance)
@@ -159,7 +162,7 @@ end
             @test analytical ≈ numerical rtol=2e-4 atol=1e-7
         end
     end
-    abated = first(committedpolicy(model, 0.4, 0.6, 3., 4.5, -10., 0., 0.))
+    abated = first(committedpolicy(model, 0.4, 0.6, 3., 4.5, 0., 0., 0., model.climate.m₀, -1.))
     @test abated.a == 0.
     @test abs(abated.e) < 1e-10
 end
@@ -169,7 +172,7 @@ end
     grid = NonCommittedGrid(range(0., 1., 5), range(0.05, 3., 9))
     nodes = length(grid.φ) * length(grid.xᶜ)
     values = hcat(fill(4.5, nodes), fill(0.6, nodes), model.clean.c .* repeat(grid.xᶜ; inner=length(grid.φ)))
-    allocations = noncommittedallocations(noncommittedtaxallocation, model, grid, values, 0.1, fill(0.4, size(grid)))
+    allocations = noncommittedallocations(fixedstocktaxallocation, model, grid, values, 0.1, fill(0.4, size(grid)))
     operators = map(measure -> noncommittedgenerator(Val(measure), model, grid, allocations), (:noncommitted, :departure, :deviation))
     for operator in operators
         @test maximum(abs, operator * ones(nodes)) <= 1e-12
@@ -217,7 +220,7 @@ end
     @test equations[:, 4] ≈ expectedgovernment atol=1e-12 rtol=1e-11
 
     # Reusing a matrix must clear belief transitions when policy becomes uninformative.
-    pooling = noncommittedallocations(noncommittedtaxallocation, model, grid, values, 0.1, ones(size(grid)))
+    pooling = noncommittedallocations(fixedstocktaxallocation, model, grid, values, 0.1, ones(size(grid)))
     noncommittedgenerator!(government, Val(:noncommitted), model, grid, pooling)
     @test government ≈ noncommittedgenerator(model, grid, pooling)
 end
@@ -225,12 +228,12 @@ end
 @testset "CES stationary policy and zero-reputation boundary" begin
     model = GeneralEquilibriumModel(Calibration())
     φ = range(0., 1., 13)
-    xᶜ = range(0.05, 3., 25)
+    xᶜ = range(0.05, 3., 25) .* baldwinpower
     grid = NonCommittedGrid(φ, xᶜ)
     @test size(grid) == (13, 25)
     @test grid.φ === φ
     @test grid.xᶜ === xᶜ
-    candidate = solvestationarynoncommitted(model, 0.1, grid, 0.5; verbose=false)
+    candidate = solvestationarynoncommitted(model, 0.1 * baldwinemissions, grid, 0.5; verbose=false)
     @test candidate.converged
     @test SciMLBase.successful_retcode(candidate.solution)
     @test maximum(candidate.residuals) <= 1e-7

@@ -1,5 +1,6 @@
 using Test
 import Roots
+import FastGaussQuadrature
 import Optim
 import StaticArrays as SA
 import SparseArrays
@@ -22,6 +23,7 @@ include("../src/agents/banking.jl")
 include("../src/agents/government.jl")
 include("../src/solve/equilibrium.jl")
 include("../src/solve/model.jl")
+include("../src/utils.jl")
 include("../src/solve/committed/equilibrium.jl")
 include("../src/solve/committed/ces.jl")
 include("../src/solve/noncommitted/types.jl")
@@ -34,7 +36,7 @@ include("../src/solve/noncommitted/stationary.jl")
 @testset "Levy-ratio equilibrium and inverse issuance" begin
     model = GeneralEquilibriumModel(Calibration(; ρᵉ=1.0, κτ=0.0))
     for φ in (0., 0.5, 1.), ratio in (0., 0.3, 1.)
-        a = noncommittedtaxallocation(model, φ, 0.4, 0.6, 3.0, 4.5, 0.1, ratio)
+        a = fixedstocktaxallocation(model, φ, 0.4, 0.6, 3.0, 4.5, 0.1, ratio)
         @test a.τⁿᶜ ≈ ratio * a.τᶜ
         @test a.allocation.τ ≈ φ * a.τᶜ + (1 - φ) * a.τⁿᶜ
         @test a.allocation.x ≈ a.allocation.xᶜ + a.allocation.xᵈ

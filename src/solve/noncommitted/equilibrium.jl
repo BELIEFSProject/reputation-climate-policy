@@ -50,7 +50,7 @@ function noncommittedallocations!(allocations, allocation::F, model, grid, value
 end
 
 "Public equilibrium for a conjectured levy ratio τⁿᶜ/τᶜ; the announcement fixes issuance."
-function noncommittedtaxallocation(model::FlowModel, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, ratio)
+function fixedstocktaxallocation(model::CumulativeModel, φ, xᶜ, vᵈ, vᶜ, q, aᶜ, ratio)
     taxrule = pᵈ -> expectedtax(permitprice(aᶜ, pᵈ, model.dirty), ratio * permitprice(aᶜ, pᵈ, model.dirty), φ)
     public = cesallocation(model, xᶜ, vᵈ, vᶜ, q, taxrule)
     τᶜ = permitprice(aᶜ, public.pᵈ, model.dirty)
@@ -63,14 +63,17 @@ function noncommittedtaxallocation(model::FlowModel, φ, xᶜ, vᵈ, vᶜ, q, a�
     NonCommittedAllocation(allocation, promote(τᶜ, τⁿᶜ, σφ, beliefdrift(τⁿᶜ, allocation.τ, σφ, model.signal))...)
 end
 
+"Minimum admissible issuance that supports the selected levy at the public price."
 function noncommittedissuance(dirty, aᶜ, pᵈ, τᶜ, τⁿᶜ)
-    τⁿᶜ == τᶜ && return aᶜ
-    iszero(τⁿᶜ) && return dirty.η * dirty.kᵈ
+    if τⁿᶜ == τᶜ
+        return aᶜ
+    end
+
     dirtyemissions(τⁿᶜ, dirtyoutput(pᵈ, τⁿᶜ, dirty), dirty)
 end
 
 "Firms clear markets at the posterior-weighted levy and collateral b."
-function noncommittedtaxallocation(model::CumulativeModel, φ, xᶜ, q, b, sᶜ, aᶜ, ratio)
+function noncommittedtaxallocation(model::CumulativeModel, φ, xᶜ, q, b, m, aᶜ, ratio)
     dirty = model.dirty
     taxrule = pᵈ -> permitprice(aᶜ, pᵈ, dirty) * expectedtax(1., ratio, φ)
     production, xᵈ, τ = clearenergy(model, xᶜ, b, taxrule)
@@ -79,7 +82,13 @@ function noncommittedtaxallocation(model::CumulativeModel, φ, xᶜ, q, b, sᶜ,
     τⁿᶜ = ratio * τᶜ
     aⁿᶜ = noncommittedissuance(dirty, aᶜ, pᵈ, τᶜ, τⁿᶜ)
     h = dirtyabatement(τ, xᵈ, dirty)
-    a = collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, φ * aᶜ + (1 - φ) * aⁿᶜ, cleaninvestment(q, model.clean), h, sᶜ)
+    a = collateralallocationat(model, xᶜ, b, q, production, xᵈ, τ, φ * aᶜ + (1 - φ) * aⁿᶜ, cleaninvestment(q, model.clean), h, m)
     σφ = beliefdiffusion(φ, τᶜ, τⁿᶜ, model.signal)
     NonCommittedAllocation(a, promote(τᶜ, τⁿᶜ, σφ, beliefdrift(τⁿᶜ, τ, σφ, model.signal))...)
+end
+
+function carbonallocation(model::CumulativeModel, φ, xᶜ, q, b, m, policy, ratio)
+    issuancemap(policy) do aᶜ
+        noncommittedtaxallocation(model, φ, xᶜ, q, b, m, aᶜ, ratio)
+    end
 end

@@ -4,6 +4,7 @@ import JLD2
 import ArgParse
 import SHA
 import Roots
+import FastGaussQuadrature
 import Optim
 import StaticArrays as SA
 import SparseArrays
@@ -27,6 +28,7 @@ include("../../src/agents/banking.jl")
 include("../../src/agents/government.jl")
 include("../../src/solve/equilibrium.jl")
 include("../../src/solve/model.jl")
+include("../../src/utils.jl")
 include("../../src/solve/committed/equilibrium.jl")
 include("../../src/solve/committed/ces.jl")
 include("../../src/solve/noncommitted/types.jl")
@@ -68,7 +70,7 @@ tolerance = 1e-7
 ## Stationary continuation
 values = previous[:, :, end]
 ratio = reshape(values[:, 5], size(grid))
-guess = evaluatenoncommitted(noncommittedtaxallocation, model, a∞, ratio, grid, values[:, 1:3]; verbose=false)
+guess = evaluatenoncommitted(fixedstocktaxallocation, model, a∞, ratio, grid, values[:, 1:3]; verbose=false)
 terminal = solvestationarynoncommitted(model, a∞, grid, ratio, guess; tolerance)
 Printf.@printf("Original upper-capacity ratios: %s\n", string(round.(ratio[:, end]; digits=5)))
 Printf.@printf("Updated upper-capacity ratios:  %s\n", string(round.(terminal.ratio[:, end]; digits=5)))
@@ -87,7 +89,7 @@ for j in eachindex(grid.xᶜ), i in eachindex(refinedgrid.φ)
     end
 end
 refinedratio = reshape(refinedvalues[:, 5], size(refinedgrid))
-refinedguess = evaluatenoncommitted(noncommittedtaxallocation, model, a∞, refinedratio, refinedgrid, refinedvalues[:, 1:3]; verbose=false)
+refinedguess = evaluatenoncommitted(fixedstocktaxallocation, model, a∞, refinedratio, refinedgrid, refinedvalues[:, 1:3]; verbose=false)
 refinedterminal = solvestationarynoncommitted(model, a∞, refinedgrid, refinedratio, refinedguess; tolerance)
 Printf.@printf("Refined upper-capacity ratios:  %s\n", string(round.(refinedterminal.ratio[:, end]; digits=5)))
 Printf.@printf("Belief refinement: ratio difference %.3e; government-value difference %.3e\n", maximum(abs, refinedterminal.ratio[1:2:end, :] - terminal.ratio), maximum(abs, refinedterminal.evaluation.u[1:2:end, :] - terminal.evaluation.u))
@@ -106,7 +108,7 @@ figure = CairoMakie.Figure(size=(1200, 1000))
 CairoMakie.Label(figure[0, 1:6], "Belief discretisation: original and separate transition rates"; fontsize=21)
 for (column, k) in enumerate((1, length(t) ÷ 4 + 1, length(t)))
     for (row, fields) in enumerate((previous, solution.values))
-        axis = CairoMakie.Axis(figure[row, 2column - 1]; xlabel=L"\phi", ylabel=L"x_c\;[\mathrm{capacity}]", title="$(row == 1 ? "Original" : "Separate rates"); t=$(round(t[k]; digits=1)) years")
+        axis = CairoMakie.Axis(figure[row, 2column - 1]; xlabel=L"\phi", ylabel=L"x_c\;[\mathrm{TW}]", title="$(row == 1 ? "Original" : "Separate rates"); t=$(round(t[k]; digits=1)) years")
         panel = CairoMakie.heatmap!(axis, grid.φ, grid.xᶜ, reshape(view(fields, :, 5, k), size(grid)); colorrange=(0., 1.), colormap=:viridis)
         CairoMakie.Colorbar(figure[row, 2column], panel; label=L"\tau^{nc}/\tau^c")
     end

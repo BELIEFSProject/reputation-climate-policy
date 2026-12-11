@@ -8,7 +8,7 @@ function stationaryallocations(values, parameters::NonCommittedStationaryParamet
     map(CartesianIndices(parameters.singular)) do index
         i, j = Tuple(index)
         k = i + (j - 1) * size(grid)[1]
-        noncommittedtaxallocation(model, allocationbelief(grid, i), grid.xᶜ[j], values[k, 2], values[k, 3], values[k, 1], parameters.aᶜ, values[k, 5])
+        fixedstocktaxallocation(model, allocationbelief(grid, i), grid.xᶜ[j], values[k, 2], values[k, 3], values[k, 1], parameters.aᶜ, values[k, 5])
     end
 end
 
@@ -31,7 +31,7 @@ function stationaryresidual!(residual, state, parameters::NonCommittedStationary
         left = i > 1 ? stationaryvalue(state, k - 1, grid.xᶜ[j], scale, nodes) : current
         right = i < beliefs ? stationaryvalue(state, k + 1, grid.xᶜ[j], scale, nodes) : current
         higher = j < capacities ? stationaryvalue(state, k + beliefs, grid.xᶜ[j + 1], scale, nodes) : current
-        a = noncommittedtaxallocation(model, allocationbelief(grid, i), grid.xᶜ[j], current[2], state[k + 2nodes] * scale[3], current[1], parameters.aᶜ, state[k + 4nodes] * scale[5])
+        a = fixedstocktaxallocation(model, allocationbelief(grid, i), grid.xᶜ[j], current[2], state[k + 2nodes] * scale[3], current[1], parameters.aᶜ, state[k + 4nodes] * scale[5])
         investment = j < capacities ? a.allocation.investment / Δx : zero(a.allocation.investment)
         leftweight, rightweight = beliefstencil(grid, model.government, Val(:public), a, step, model.signal, i)
         transport = leftweight * (left - current) + rightweight * (right - current) + investment * (higher - current)
@@ -103,18 +103,7 @@ function noncommittedjacobian!(equations!::F, jacobian, state, parameters, stati
     nodes = beliefs * capacities
     # The four nodes in any stencil have distinct (i+2j) mod 4; five fields require 20 colours.
     colours = vec([variable + 5mod(i + 2j, 4) for i in 1:beliefs, j in 1:capacities, variable in 1:5])
-    direction = ones(eltype(state), length(state))
-    direction[4nodes+1:5nodes] .= ifelse.(view(state, 4nodes+1:5nodes) .> one(eltype(state)) / 2, -one(eltype(state)), one(eltype(state)))
-    trial = similar(state)
-    shifted! = (residual, offset) -> begin
-        trial .= state .+ direction .* offset
-        equations!(residual, trial, parameters)
-    end
-    FiniteDiff.finite_difference_jacobian!(jacobian, shifted!, zero(state); colorvec=colours, sparsity=jacobian)
-    for column in axes(jacobian, 2), index in SparseArrays.nzrange(jacobian, column)
-        SparseArrays.nonzeros(jacobian)[index] *= direction[column]
-    end
-    nothing
+    boundedcolouredjacobian!(equations!, jacobian, state, parameters, colours, (4nodes + 1):5nodes)
 end
 
 stationaryratio(initialtaxratio::Real, grid) = fill(float(initialtaxratio), size(grid))
@@ -178,7 +167,7 @@ function solvestationarynoncommitted(government::Government, model::AbstractMode
     coordinates = beliefnodes(grid)
     step = coordinates[2] - coordinates[1]
     for iteration in 1:warmstartiters
-        guess = evaluatenoncommitted(noncommittedtaxallocation, model, aᶜ, ratio, grid, guess; tolerance=min(tolerance, 1e-8), verbose=false)
+        guess = evaluatenoncommitted(fixedstocktaxallocation, model, aᶜ, ratio, grid, guess; tolerance=min(tolerance, 1e-8), verbose=false)
         proposal = zero(ratio)
         for j in axes(ratio, 2), i in 2:size(ratio, 1)-1
             a = guess.allocations[i, j]
@@ -190,7 +179,9 @@ function solvestationarynoncommitted(government::Government, model::AbstractMode
         if verbose && (iteration == 1 || iteration % 10 == 0)
             @info "Regular-policy warm start" iteration gap
         end
-        gap <= tolerance && break
+        if gap <= tolerance
+            break
+        end
     end
     solvestationarynoncommitted(model, aᶜ, grid, falses(size(grid)), ratio, guess; tolerance, verbose, kwargs...)
 end
@@ -205,7 +196,7 @@ function solvestationarynoncommitted(government::Government, model::AbstractMode
     ratio = stationaryratio(initialtaxratio, grid)
     ratio[1, :] .= zero(eltype(ratio))
     ratio[end, :] .= zero(eltype(ratio))
-    guess = evaluatenoncommitted(noncommittedtaxallocation, model, aᶜ, ratio, grid, guess; tolerance=min(tolerance, 1e-8), verbose=false)
+    guess = evaluatenoncommitted(fixedstocktaxallocation, model, aᶜ, ratio, grid, guess; tolerance=min(tolerance, 1e-8), verbose=false)
     values = hcat(vec(guess.q), vec(guess.vᵈ), vec(guess.vᶜ), vec(guess.u), vec(ratio))
     scale = SA.SVector(ntuple(j -> max(maximum(abs, view(values, :, j)), one(eltype(values))), 5))
     stationary = NonCommittedStationaryParameters(model, grid, aᶜ, falses(size(grid)), scale)
@@ -226,7 +217,10 @@ function solvestationarynoncommitted(government::Government, model::AbstractMode
         problem = SciMLBase.NonlinearProblem(equations, state, parameters; lb=lower, ub=upper)
         solution = NonlinearSolve.solve(problem, algorithm; abstol=tolerance, reltol=zero(tolerance), maxiters)
         for attempt in 1:8
-            SciMLBase.successful_retcode(solution) && break
+            if SciMLBase.successful_retcode(solution)
+                break
+            end
+
             step /= 2
             copyto!(state, next)
             parameters = NonCommittedTimeParameters(stationary, next, step)
@@ -242,7 +236,10 @@ function solvestationarynoncommitted(government::Government, model::AbstractMode
         if verbose && (iteration == 1 || iteration % 10 == 0)
             @info "Coupled logit warm start" iteration step residual=gap
         end
-        gap <= sqrt(tolerance) && break
+        if gap <= sqrt(tolerance)
+            break
+        end
+
         step = min(2step, warmstartstep)
     end
     solvestationarynoncommitted(model, aᶜ, grid, stationary.singular, stationaryvalues(state, stationary); tolerance, maxiters, verbose, kwargs...)

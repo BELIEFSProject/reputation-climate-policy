@@ -1,6 +1,6 @@
 "Log odds, clean capacity, cumulative emissions and discounted welfare and government payoff."
 struct MarkovState{T} <: SA.FieldVector{5, T}
-    m::T
+    ℓ::T
     xᶜ::T
     emissions::T
     welfare::T
@@ -32,8 +32,8 @@ struct CarbonMarkovParameters{M,G,A,P,T,C,K}
     government::K
 end
 
-markovpoint(state, ::LogitGrid, t) = (state.m, state.xᶜ, t)
-markovpoint(state, ::NonCommittedGrid, t) = (logistic(state.m), state.xᶜ, t)
+markovpoint(state, ::LogitGrid, t) = (state.ℓ, state.xᶜ, t)
+markovpoint(state, ::NonCommittedGrid, t) = (logistic(state.ℓ), state.xᶜ, t)
 
 struct CarbonMarkovTail{G,P}
     grid::G
@@ -45,54 +45,61 @@ end
 function markovpoint(state, parameters::CarbonMarkovParameters, t)
     model, grid = parameters.model, parameters.grid
     # Interpolate in the initial coordinates of the moving carbon grid.
-    s₀ = first(grid.sᶜ)
-    sᶜ = s₀ + (model.climate.sᶜ₀ - s₀ + state.emissions) / (1 + t * carbonspeed(model, grid))
-    state.m, state.xᶜ, sᶜ, t
+    s₀ = first(grid.m)
+    m = s₀ + (model.climate.m₀ - s₀ + state.emissions) / (1 + t * carbonspeed(model, grid))
+    state.ℓ, state.xᶜ, m, t
 end
 
 "Firms use the public posterior and expected levy under either true government type."
 function markovallocation(state, parameters::MarkovParameters, t)
     @unpack model, aᶜ, q, vᵈ, vᶜ, ratio = parameters
     point = markovpoint(state, parameters.grid, t)
-    noncommittedtaxallocation(model, logistic(state.m), state.xᶜ, vᵈ(point), vᶜ(point), q(point), aᶜ(t), ratio(point))
+    fixedstocktaxallocation(model, logistic(state.ℓ), state.xᶜ, vᵈ(point), vᶜ(point), q(point), aᶜ(t), ratio(point))
 end
 
 function markovallocation(state, parameters::CarbonMarkovParameters, t)
     model = parameters.model
-    sᶜ = model.climate.sᶜ₀ + state.emissions
+    m = model.climate.m₀ + state.emissions
     if t >= parameters.horizon
-        point = (state.m, state.xᶜ, sᶜ)
+        point = (state.ℓ, state.xᶜ, m)
         tail = parameters.tail
-        return noncommittedtaxallocation(model, logistic(state.m), state.xᶜ, tail.q(point), tail.b(point), sᶜ, parameters.aᶜ(t), tail.ratio(point))
+        return carbonallocation(model, logistic(state.ℓ), state.xᶜ, tail.q(point), tail.b(point), m, parameters.aᶜ(t), tail.ratio(point))
     end
     point = markovpoint(state, parameters, t)
-    noncommittedtaxallocation(model, logistic(state.m), state.xᶜ, parameters.q(point), parameters.b(point), sᶜ, parameters.aᶜ(t), parameters.ratio(point))
+    carbonallocation(model, logistic(state.ℓ), state.xᶜ, parameters.q(point), parameters.b(point), m, parameters.aᶜ(t), parameters.ratio(point))
 end
 
-markovdrift(::Val{:noncommitted}, σm) = -σm^2 / 2
-markovdrift(::Val{:committed}, σm) = σm^2 / 2
+markovbeliefdrift(::Val{:noncommitted}, variance) = -variance / 2
+markovbeliefdrift(::Val{:committed}, variance) = variance / 2
 markovlevy(::Val{:noncommitted}, allocation) = allocation.τⁿᶜ
 markovlevy(::Val{:committed}, allocation) = allocation.τᶜ
+
+"Within-cell signal variance under rapid switching between announced regimes."
+function markovbeliefvariance(allocation, signal)
+    issuanceaverage(a -> (signal.ϵ / signal.σ * (a.τᶜ - a.τⁿᶜ))^2, allocation)
+end
 
 "Physical dynamics conditional on the true type; no finite-difference numerical diffusion."
 function markovdrift(state, parameters, t)
     @unpack model, government = parameters
     allocation = markovallocation(state, parameters, t)
-    a = allocation.allocation
-    σm = model.signal.ϵ / model.signal.σ * (allocation.τᶜ - allocation.τⁿᶜ)
+    variance = markovbeliefvariance(allocation, model.signal)
+    investment, emissions, welfare, payoff = issuanceaverage(allocation) do stage
+        a = stage.allocation
+        SA.SVector(a.investment, a.e, a.welfare, governmentpayoff(a.welfare, markovlevy(government, stage), model.government))
+    end
     discount = exp(-model.household.r * t)
-    payoff = governmentpayoff(a.welfare, markovlevy(government, allocation), model.government)
-    MarkovState(markovdrift(government, σm), a.investment, a.e, discount * a.welfare, discount * payoff)
+    MarkovState(markovbeliefdrift(government, variance), investment, emissions, discount * welfare, discount * payoff)
 end
 
 function markovdiffusion(state, parameters, t)
     allocation = markovallocation(state, parameters, t)
-    σm = parameters.model.signal.ϵ / parameters.model.signal.σ * (allocation.τᶜ - allocation.τⁿᶜ)
+    σℓ = sqrt(markovbeliefvariance(allocation, parameters.model.signal))
     # Only the belief equation is exposed to Brownian noise.
-    MarkovState(σm, zero(σm), zero(σm), zero(σm), zero(σm))
+    MarkovState(σℓ, zero(σℓ), zero(σℓ), zero(σℓ), zero(σℓ))
 end
 
-"Stop at the finite policy domain; its logit endpoints are not absorbing economic beliefs."
+"Stop at a physical grid boundary. The cumulative-carbon policy has known-type limits in log odds."
 markovboundary(state, t, integrator) = markovboundary(state, t, integrator.p)
 
 function markovboundary(state, t, parameters::MarkovParameters)
@@ -104,13 +111,13 @@ end
 
 function markovboundary(state, t, parameters::CarbonMarkovParameters)
     grid = parameters.grid
-    m, xᶜ, sᶜ, _ = markovpoint(state, parameters, t)
+    _, xᶜ, m, _ = markovpoint(state, parameters, t)
     # Use physical carbon distances on each side so extending the grid at H does not create an exit.
-    carbon = (last(grid.sᶜ) - sᶜ) * (1 + t * carbonspeed(parameters.model, grid))
+    carbon = (last(grid.m) - m) * (1 + t * carbonspeed(parameters.model, grid))
     if t >= parameters.horizon
-        carbon = last(parameters.tail.grid.sᶜ) - parameters.model.climate.sᶜ₀ - state.emissions
+        carbon = last(parameters.tail.grid.m) - parameters.model.climate.m₀ - state.emissions
     end
-    min(m - first(grid.m), last(grid.m) - m, last(grid.xᶜ) - xᶜ, carbon)
+    min(last(grid.xᶜ) - xᶜ, carbon)
 end
 
 markovstops(::MarkovParameters) = Float64[]
@@ -124,18 +131,22 @@ function markovsource(options, calibration)
 end
 
 function loadmarkov(source, government)
-    isfile(source) || error("Non-committed equilibrium not found: $(source). Run scripts/solve/noncommitted.jl with the same calibration.")
+    if !isfile(source)
+        error("Non-committed equilibrium not found: $(source). Run scripts/solve/noncommitted.jl with the same calibration.")
+    end
+
     model = loadmodel(source)
     JLD2.jldopen(source, "r") do file
         t = file["solution/time"]
         horizon = haskey(file, "problem/simulationhorizon") ? file["problem/simulationhorizon"] : last(t)
-        markovparameters(file, model, t, government), horizon
+        parameters = haskey(file, "solution/m") ? markovparameters(file, model, t, government) : fixedstockmarkov(file, model, t, government)
+        parameters, horizon
     end
 end
 
-function markovparameters(file, model::FlowModel, t, government)
+function fixedstockmarkov(file, model, t, government)
     nodes, xᶜ = file["solution/coordinate"], file["solution/xᶜ"]
-    grid = file["problem/beliefcoordinate"] == "m" ? LogitGrid(nodes, xᶜ) : NonCommittedGrid(nodes, xᶜ)
+    grid = file["problem/beliefcoordinate"] == "ℓ" ? LogitGrid(nodes, xᶜ) : NonCommittedGrid(nodes, xᶜ)
     aᶜ = FI.linear_interp(t, file["solution/announcement"])
     values = file["solution/values"]
     dimensions = (size(grid)..., length(t))
@@ -146,19 +157,27 @@ function markovparameters(file, model::FlowModel, t, government)
 end
 
 function markovparameters(file, model::CumulativeModel, t, government)
-    haskey(file, "solution/tail/values") || error("Expected a cumulative-carbon equilibrium from scripts/solve/noncommitted.jl.")
-    m, xᶜ, sᶜ = file["solution/coordinate"], file["solution/xᶜ"], file["solution/sᶜ"][:, 1]
-    grid = CarbonGrid(m, xᶜ, sᶜ)
-    aᶜ = IssuanceAnnouncement(file["solution/announcementtime"], file["solution/announcementrates"])
+    if !haskey(file, "solution/tail/values")
+        error("Expected a cumulative-carbon equilibrium from scripts/solve/noncommitted.jl.")
+    end
+
+    ℓ, xᶜ, m = file["solution/coordinate"], file["solution/xᶜ"], file["solution/m"][:, 1]
+    grid = CarbonGrid(ℓ, xᶜ, m)
+    time = file["solution/announcementtime"]
+    aᶜ = if haskey(file, "solution/announcementshare")
+        IssuanceAnnouncement(time, IssuanceMix.(file["solution/announcementlow"], file["solution/announcementhigh"], file["solution/announcementshare"]))
+    else
+        IssuanceAnnouncement(time, file["solution/announcementrates"])
+    end
     values = file["solution/values"]
     dimensions = (size(grid)..., length(t))
     q, b, ratio = map((1, 2, 4)) do j
-        FI.linear_interp((m, xᶜ, sᶜ, t), reshape(view(values, :, j, :), dimensions); extrap=FI.ClampExtrap())
+        FI.linear_interp((ℓ, xᶜ, m, t), reshape(view(values, :, j, :), dimensions); extrap=FI.ClampExtrap())
     end
-    tailgrid = CarbonGrid(m, xᶜ, file["solution/tail/sᶜ"])
+    tailgrid = CarbonGrid(ℓ, xᶜ, file["solution/tail/m"])
     tailvalues = file["solution/tail/values"]
     tails = map((1, 2, 4)) do j
-        FI.linear_interp((m, xᶜ, tailgrid.sᶜ), reshape(view(tailvalues, :, j), size(tailgrid)); extrap=FI.ClampExtrap())
+        FI.linear_interp((ℓ, xᶜ, tailgrid.m), reshape(view(tailvalues, :, j), size(tailgrid)); extrap=FI.ClampExtrap())
     end
     CarbonMarkovParameters(model, grid, aᶜ, q, b, ratio, last(t), CarbonMarkovTail(tailgrid, tails...), government)
 end

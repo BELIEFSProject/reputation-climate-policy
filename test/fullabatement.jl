@@ -1,5 +1,6 @@
 using Test
 import Roots
+import FastGaussQuadrature
 import Optim
 import StaticArrays as SA
 import SciMLBase
@@ -23,6 +24,7 @@ include("../src/agents/banking.jl")
 include("../src/agents/government.jl")
 include("../src/solve/equilibrium.jl")
 include("../src/solve/model.jl")
+include("../src/utils.jl")
 include("../src/solve/committed/equilibrium.jl")
 include("../src/solve/committed/ces.jl")
 include("../src/solve/committed/dynamics.jl")

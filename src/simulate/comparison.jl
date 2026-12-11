@@ -8,12 +8,24 @@ function noncommittedpaths(filename)
     end
 end
 
-function comparisonvalues(fields, model, allocation, a, τ, sᶜ)
+function comparisonvalues(fields, model, allocation, a, τ, m)
     values = map(fields) do field
-        field === :a && return a
-        field === :τ && return τ
-        field === :sᶜ && return sᶜ
-        field === :payoff && return governmentpayoff(allocation.welfare, τ, model.government)
+        if field === :a
+            return a
+        end
+
+        if field === :τ
+            return τ
+        end
+
+        if field === :m
+            return m
+        end
+
+        if field === :payoff
+            return governmentpayoff(allocation.welfare, τ, model.government)
+        end
+
         getfield(allocation, field)
     end
     SA.SVector(values)
@@ -26,12 +38,13 @@ function comparisonpath(path, parameters::CarbonMarkovParameters, fields, dates)
     model = parameters.model
     map(dates) do t
         u = state(t)
-        sᶜ = model.climate.sᶜ₀ + u.emissions
-        a = markovallocation(u, parameters, t)
-        # A zero levy admits surplus permits. Report the minimum issuance that supports the levy.
-        xᵈ = dirtyoutput(a.allocation.pᵈ, a.τⁿᶜ, model.dirty)
-        issuance = dirtyemissions(a.τⁿᶜ, xᵈ, model.dirty)
-        comparisonvalues(fields, model, a.allocation, issuance, a.τⁿᶜ, sᶜ)
+        m = model.climate.m₀ + u.emissions
+        issuanceaverage(markovallocation(u, parameters, t)) do a
+            # A zero levy admits surplus permits. Report the minimum issuance that supports the levy.
+            xᵈ = dirtyoutput(a.allocation.pᵈ, a.τⁿᶜ, model.dirty)
+            issuance = dirtyemissions(a.τⁿᶜ, xᵈ, model.dirty)
+            comparisonvalues(fields, model, a.allocation, issuance, a.τⁿᶜ, m)
+        end
     end
 end
 

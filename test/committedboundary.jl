@@ -3,6 +3,7 @@ import Dates
 import JLD2
 import SHA
 import Roots
+import FastGaussQuadrature
 import Optim
 import StaticArrays as SA
 import SciMLBase
@@ -24,6 +25,7 @@ include("../src/agents/banking.jl")
 include("../src/agents/government.jl")
 include("../src/solve/equilibrium.jl")
 include("../src/solve/model.jl")
+include("../src/utils.jl")
 include("../src/solve/committed/equilibrium.jl")
 include("../src/solve/committed/ces.jl")
 include("../src/solve/committed/dynamics.jl")
@@ -74,7 +76,7 @@ end
 @testset "Stationary excess capacity has q<c and zero terminal multiplier" begin
     model = GeneralEquilibriumModel(Calibration())
     inputs = (model, 0.1, model.household.r, model.clean.c - 0.5)
-    ratio = committedroot(Base.Fix2(stationaryresidual, inputs), 1.)
+    ratio = positivezero(Base.Fix2(stationaryresidual, inputs), 1.)
     reference = terminalallocation(ratio, inputs)
     allocation, ∂f, ∂g = committedtail(model, reference.xᶜ, reference.vᵈ, reference.q)
     gradient = ∂g + 0.2 * ∂f
@@ -92,7 +94,7 @@ end
 
 @testset "Stationary policy bounds retain the multiplier signs" begin
     model = GeneralEquilibriumModel(Calibration())
-    fulltax = committedroot(τ -> τ - model.dirty.ζ * model.dirty.η * committedstationary(model, τ).xᵈ, 0.1)
+    fulltax = positivezero(τ -> τ - model.dirty.ζ * model.dirty.η * committedstationary(model, τ).xᵈ, 0.1)
     for τ in (0., fulltax)
         reference = committedstationary(model, τ)
         allocation, ∂f, ∂g, ∂τ, ∂a = committedtail(model, reference.xᶜ, reference.vᵈ, reference.q)

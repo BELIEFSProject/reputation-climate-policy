@@ -1,27 +1,15 @@
 abstract type AbstractClimate end
 
-struct Climate{T <: Real} <: AbstractClimate
-    γ::T
-end
-
-"Cumulative CO₂ without a temperature lag; β includes the conversion from model emissions to warming."
+"Cumulative CO₂e in Gt and warming proportional to cumulative emissions."
 struct CumulativeClimate{T <: Real} <: AbstractClimate
     γ::T
     β::T
-    sᶜ₀::T
+    m₀::T
 end
 
-CumulativeClimate(calibration::Calibration) = CumulativeClimate(calibration.γᵀ, calibration.β, calibration.sᶜ₀)
+CumulativeClimate(calibration::Calibration) = CumulativeClimate(calibration.γᵀ, calibration.β, calibration.m₀)
 
-d(sᶜ, climate::CumulativeClimate) = -expm1(-climate.γ * (climate.β * sᶜ)^2 / 2)
+"Fraction of undamaged output remaining."
+d(m, climate::CumulativeClimate) = exp(-climate.γ * (climate.β * m)^2)
 
-"Damage fraction and its derivatives in current emissions and cumulative emissions."
-damages(e, sᶜ, climate::Climate) = (d(e, climate), climate.γ, 0.)
-damages(e, sᶜ, climate::CumulativeClimate) = (d(sᶜ, climate), 0., climate.γ * climate.β^2 * sᶜ * exp(-climate.γ * (climate.β * sᶜ)^2 / 2))
-
-Climate(calibration::Calibration) = Climate(calibration.γ)
-
-
-function d(e, climate::Climate)
-    climate.γ * e
-end
+∂ₘd(m, climate::CumulativeClimate) = -2 * climate.γ * climate.β^2 * m * d(m, climate)
