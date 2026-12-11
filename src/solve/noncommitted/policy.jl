@@ -73,11 +73,11 @@ function solvenoncommitted(government::CostlessGovernment, model::AbstractModel,
     policy = noncommittedpolicy(initial, model, aᶜ, grid)
     policy[1, :] .= model.dirty.η * model.dirty.kᵈ
     policy[end, :] .= aᶜ
-    guess = evaluatenoncommitted(model, aᶜ, policy, grid; tolerance=valuationtolerance, maxiters=maxvaluationiters, relaxation, verbose=false)
+    guess = evaluatenoncommitted(model, aᶜ, policy, grid; tolerance=valuationtolerance, maxiters=maxvaluationiters, relaxation, verbose=0)
     solvenoncommitted(government, model, aᶜ, grid, policy, guess; valuationtolerance, maxvaluationiters, relaxation, kwargs...)
 end
 
-function solvenoncommitted(government::CostlessGovernment, model::AbstractModel, aᶜ, grid::NonCommittedGrid, initial, guess::NonCommittedEvaluation; tolerance=1e-7, valuationtolerance=1e-8, maxiters=100, maxvaluationiters=1000, relaxation=0.25, policyrelaxation=1.0, verbose=true)
+function solvenoncommitted(government::CostlessGovernment, model::AbstractModel, aᶜ, grid::NonCommittedGrid, initial, guess::NonCommittedEvaluation; tolerance=1e-7, valuationtolerance=1e-8, maxiters=100, maxvaluationiters=1000, relaxation=0.25, policyrelaxation=1.0, verbose::Integer=1)
     upper = model.dirty.η * model.dirty.kᵈ
     policy = noncommittedpolicy(initial, model, aᶜ, grid)
     T = promote_type(eltype(grid.φ), typeof(aᶜ), typeof(model.household.r))
@@ -87,10 +87,10 @@ function solvenoncommitted(government::CostlessGovernment, model::AbstractModel,
     policy[end, :] .= aᶜ
     gap, residual = T(Inf), T(Inf)
     for iteration in 1:maxiters
-        evaluation = evaluatenoncommitted(model, aᶜ, policy, grid, guess; tolerance=valuationtolerance, maxiters=maxvaluationiters, relaxation, verbose=false)
+        evaluation = evaluatenoncommitted(model, aᶜ, policy, grid, guess; tolerance=valuationtolerance, maxiters=maxvaluationiters, relaxation, verbose=0)
         complementarity = policycomplementarity(evaluation)
         gap, residual = maximum(evaluation.gain), maximum(abs, complementarity)
-        if verbose
+        if verbose >= 1
             @info "Non-committed policy consistency" iteration valuations=maximum(evaluation.residuals) gain=gap complementarity=residual
         end
         if gap ≤ tolerance && residual ≤ tolerance

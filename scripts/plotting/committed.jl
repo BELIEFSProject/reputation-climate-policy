@@ -41,6 +41,7 @@ includet("../../src/utils/saving.jl")
 includet("../../src/utils/arguments.jl")
 
 options = parseparameterarguments(ARGS)
+verbose = get(options, :verbose, 1)
 calibration = Calibration(options)
 committedfile = get(options, :source) do
     model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
@@ -165,5 +166,7 @@ mkpath(dirname(figurefile))
 for (output, graphic) in zip(outputs, (figure, figure, detail, detail))
     CairoMakie.save(output, graphic)
 end
-@info "Saved government comparison" outputs
+if verbose >= 1
+    @info "Saved government comparison" outputs
+end
 figure

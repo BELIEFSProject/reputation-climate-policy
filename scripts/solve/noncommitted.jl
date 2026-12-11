@@ -48,6 +48,7 @@ includet("../../src/utils/arguments.jl")
 
 ## Announcement
 options = parseparameterarguments(ARGS)
+verbose = get(options, :verbose, 1)
 source = get(options, :source) do
     calibration = Calibration(options)
     model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
@@ -69,24 +70,32 @@ end
 m₀ = model.climate.m₀
 amin = minimum(a -> iszero(a.share) ? a.high : a.low, announcement.a)
 xmax = 1.15 * max(xᶜ₀, issuancereference(model, amin).xᶜ, issuancereference(model, model.dirty.η * model.dirty.kᵈ).xᶜ)
-ℓ = range(-8., 8., 31)
-xᶜ = range(xᶜ₀, xmax, 32)
-m = range(m₀, m₀ + 10 * model.dirty.η * model.dirty.kᵈ, 33)
+ℓ = range(-8., 8., 16)
+xᶜ = range(xᶜ₀, xmax, 17)
+m = range(m₀, m₀ + 10 * model.dirty.η * model.dirty.kᵈ, 18)
 grid = CarbonGrid(ℓ, xᶜ, m)
 t = announcementmesh(announcement, 2.)
 nodes, weights = defaultquadrature
 
 ## Solve
-@info "Solving the non-committed response" source horizon=last(t) grid=size(grid) dates=length(t) threads=Threads.nthreads()
-solution = solvenoncommitted(model, announcement, grid, t, nodes, weights)
+if verbose >= 1
+    @info "Solving the non-committed response" source horizon=last(t) grid=size(grid) dates=length(t) threads=Threads.nthreads()
+end
+solution = solvenoncommitted(model, announcement, grid, t, nodes, weights; verbose)
 
 ## Diagnostics
-i = argmin(abs.(ℓ))
-q, b, u, ratio = view(solution.values, i, :, 1)
-initial = carbonallocation(model, belief(grid, i), xᶜ₀, q, b, m₀, announcement(first(t)), ratio)
-@info "Non-committed initial allocation" φ=belief(grid, i) q b u τᶜ=issuanceaverage(a -> a.τᶜ, initial) τⁿᶜ=issuanceaverage(a -> a.τⁿᶜ, initial) emissions=issuanceaverage(a -> a.allocation.e, initial)
-@info "Non-committed equilibrium checks" residual=maximum(solution.residuals) gain=maximum(solution.gain) policygap=maximum(solution.policygap) interior=sum(solution.interior) upperinvestment=maximum(solution.upperinvestment)
+if verbose >= 2
+    i = argmin(abs.(ℓ))
+    q, b, u, ratio = view(solution.values, i, :, 1)
+    initial = carbonallocation(model, belief(grid, i), xᶜ₀, q, b, m₀, announcement(first(t)), ratio)
+    @info "Non-committed initial allocation" φ=belief(grid, i) q b u τᶜ=issuanceaverage(a -> a.τᶜ, initial) τⁿᶜ=issuanceaverage(a -> a.τⁿᶜ, initial) emissions=issuanceaverage(a -> a.allocation.e, initial)
+end
+if verbose >= 1
+    @info "Non-committed equilibrium checks" residual=maximum(solution.residuals) gain=maximum(solution.gain) policygap=maximum(solution.policygap) interior=sum(solution.interior) upperinvestment=maximum(solution.upperinvestment)
+end
 
 ## Save
 savecarbonnoncommitted(filename, solution, source, start, horizon, announcement)
-@info "Saved cumulative-carbon non-committed equilibrium" filename
+if verbose >= 1
+    @info "Saved cumulative-carbon non-committed equilibrium" filename
+end

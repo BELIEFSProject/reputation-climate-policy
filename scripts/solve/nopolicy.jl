@@ -35,6 +35,7 @@ includet("../../src/utils/saving.jl")
 includet("../../src/utils/arguments.jl")
 
 options = parseparameterarguments(ARGS, calibrationargumentsettings())
+verbose = get(options, :verbose, 1)
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
 xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
@@ -61,4 +62,6 @@ JLD2.jldopen(filename, "w") do file
     saveallocationpath!(file, "solution/path", times, allocations, map(last, states))
     saveprimitives!(file, model)
 end
-@info "Saved no-policy benchmark" filename stationarycapacity=max(xᶜ₀, tail.steady[1]) threads=Threads.nthreads()
+if verbose >= 1
+    @info "Saved no-policy benchmark" filename stationarycapacity=max(xᶜ₀, tail.steady[1]) threads=Threads.nthreads()
+end

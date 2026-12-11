@@ -297,7 +297,7 @@ function polishcommitment(evaluation, point, parameters, time, smoothing, free)
     trial
 end
 
-function transcribecommitment(parameters::CommitmentParameters, time, guess, widths, objectivefactor, accuracy, maxeval)
+function transcribecommitment(parameters::CommitmentParameters, time, guess, widths, objectivefactor, accuracy, maxeval; verbose::Integer=1)
     model, scale = parameters.model, parameters.scale
     n = length(time)
     dimension = length(guess)
@@ -358,8 +358,8 @@ function transcribecommitment(parameters::CommitmentParameters, time, guess, wid
         NLopt.xtol_rel!(opt, stageaccuracy)
         fill!(evaluation.point, NaN)
         _, point, retcode = NLopt.optimize(opt, point)
-        if width > 0.
-            @info "Committed credit smoothing step" horizon=last(time) intervals=n-1 width retcode evaluations=NLopt.numevals(opt)
+        if verbose >= 3 || (verbose >= 2 && width > 0.)
+            @info "Committed collocation step" horizon=last(time) intervals=n-1 width retcode evaluations=NLopt.numevals(opt)
         end
     end
 
@@ -440,14 +440,18 @@ function minimumissuance(parameters::CommitmentParameters, solution::CommittedPa
     CommittedPath(solution.time, solution.states, solution.cells, candidate, solution.costates, payoff, max(solution.residual, terminal), solution.optimality, solution.retcode)
 end
 
-function solvecommitment(parameters::CommitmentParameters, time, guess::AbstractVector; tolerance=1e-7, maxeval=600)
-    solution = transcribecommitment(parameters, time, guess, (0.,), 1., tolerance, maxeval)
+function solvecommitment(parameters::CommitmentParameters, time, guess::AbstractVector; tolerance=1e-7, maxeval=600, verbose::Integer=1)
+    solution = transcribecommitment(parameters, time, guess, (0.,), 1., tolerance, maxeval; verbose)
     if !commitmentconverged(solution, tolerance)
-        @info "Smoothing the credit switch for collocation" horizon=last(time) intervals=length(time)-1 residual=solution.residual optimality=solution.optimality
+        if verbose >= 2
+            @info "Smoothing the credit switch for collocation" horizon=last(time) intervals=length(time)-1 residual=solution.residual optimality=solution.optimality
+        end
         restart = commitmentguess(parameters, time, solution)
-        solution = transcribecommitment(parameters, time, restart, (1e-3, 1e-4, 1e-5, 1e-6), 50., tolerance / 100, maxeval)
+        solution = transcribecommitment(parameters, time, restart, (1e-3, 1e-4, 1e-5, 1e-6), 50., tolerance / 100, maxeval; verbose)
     end
-    @info "Committed issuance" horizon=last(time) intervals=length(time)-1 residual=solution.residual optimality=solution.optimality retcode=solution.retcode payoff=solution.payoff tailissuance=solution.tail.a
+    if verbose >= 1
+        @info "Committed issuance" horizon=last(time) intervals=length(time)-1 residual=solution.residual optimality=solution.optimality retcode=solution.retcode payoff=solution.payoff tailissuance=solution.tail.a
+    end
     if !commitmentconverged(solution, tolerance)
         error("Committed issuance failed at H=$(last(time)). Residual $(solution.residual), optimality $(solution.optimality), return code $(solution.retcode).")
     end
@@ -479,7 +483,7 @@ function commitmentpeaks(parameters, solution)
 end
 
 "Introduce a missed Hamiltonian peak through the less-used issuance choice."
-function resolvecommitment(parameters, solution::CommittedPath; gaintolerance=1e-6, kwargs...)
+function resolvecommitment(parameters, solution::CommittedPath; gaintolerance=1e-6, verbose::Integer=1, kwargs...)
     model = parameters.model
     floor = issuancelower(model.energy, model.dirty, 1.)
     time = solution.time
@@ -489,10 +493,14 @@ function resolvecommitment(parameters, solution::CommittedPath; gaintolerance=1e
         gains = last.(peaks)
         gain = LA.dot(weights, gains)
         if gain <= gaintolerance
-            @info "Checked issuance switches" horizon=last(time) intervals=length(time)-1 discountedgain=gain peakgain=maximum(gains) payoff=solution.payoff
+            if verbose >= 1
+                @info "Checked issuance switches" horizon=last(time) intervals=length(time)-1 discountedgain=gain peakgain=maximum(gains) payoff=solution.payoff
+            end
             return solution
         end
-        @info "Improving issuance choices" horizon=last(time) discountedgain=gain peakyear=time[argmax(gains) + 1]
+        if verbose >= 2
+            @info "Improving issuance choices" horizon=last(time) discountedgain=gain peakyear=time[argmax(gains) + 1]
+        end
         guess = commitmentguess(parameters, time, solution)
         _, controls = commitmentvariables(guess, time)
         for k in findall(>(gaintolerance / length(gains)), weights .* gains)
@@ -503,7 +511,7 @@ function resolvecommitment(parameters, solution::CommittedPath; gaintolerance=1e
             j = cell.share < 0.5 ? 1 : 2
             controls[j, k] = clamp((peaks[k][1] / upper - floor) / (1 - floor), 0., 1.)
         end
-        solution = solvecommitment(parameters, time, guess; kwargs...)
+        solution = solvecommitment(parameters, time, guess; verbose, kwargs...)
     end
     gain = LA.dot(weights, last.(commitmentpeaks(parameters, solution)))
     error("Unresolved Hamiltonian gain $(gain) at horizon $(last(solution.time)).")

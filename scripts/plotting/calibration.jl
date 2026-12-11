@@ -36,6 +36,7 @@ includet("../../src/utils/saving.jl")
 includet("../../src/utils/arguments.jl")
 
 options = parseparameterarguments(ARGS, calibrationargumentsettings())
+verbose = get(options, :verbose, 1)
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
 xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
@@ -93,8 +94,12 @@ mkpath(dirname(filename))
 for output in outputs
     CairoMakie.save(output, figure)
 end
-@info "No-policy calibration" initialcapacity=xᶜ₀ stationarycapacity=last(steady).xᶜ initialinvestment=last(initial).investment initialemissions=last(initial).e
-@info "Saved calibration figures" outputs
+if verbose >= 2
+    @info "No-policy calibration" initialcapacity=xᶜ₀ stationarycapacity=last(steady).xᶜ initialinvestment=last(initial).investment initialemissions=last(initial).e
+end
+if verbose >= 1
+    @info "Saved calibration figures" outputs
+end
 figure
 
 

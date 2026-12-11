@@ -41,6 +41,7 @@ includet("../../src/utils/arguments.jl")
 ## Policies
 # Run from the project root; overrides select the matching saved equilibrium.
 options = parseparameterarguments(ARGS)
+verbose = get(options, :verbose, 1)
 calibration = Calibration(options)
 source = markovsource(options, calibration)
 parameters, horizon = loadmarkov(source, Val(:noncommitted))
@@ -66,9 +67,13 @@ if !all(path -> SciMLBase.successful_retcode(path), paths.u)
 end
 
 exits = count(path -> path.retcode == SciMLBase.ReturnCode.Terminated, paths.u)
-@info "Reputation simulations" priors trajectories exits horizon
+if verbose >= 2
+    @info "Reputation simulations" priors trajectories exits horizon
+end
 filename = savesimulations(simulationfilename("reputation", model, source), source, (paths,), ("noncommitted",), seed, dt)
-@info "Saved simulations" filename
+if verbose >= 1
+    @info "Saved simulations" filename
+end
 
 ## Figures
 lasttime = minimum(last(path.t) for path in paths.u)

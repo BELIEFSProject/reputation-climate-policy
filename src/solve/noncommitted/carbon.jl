@@ -78,26 +78,41 @@ end
 
 carbonratios!(ratios, grid, u, ::CostlessGovernment, signal) = nothing
 
-function carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ, nodes)
+struct CarbonAllocationSnapshot{V,A}
+    values::V
+    allocations::A
+end
+
+@inline carbonnodeallocation(model, φ, xᶜ, q, b, m, aᶜ, ratio, node) = carbonallocation(model, φ, xᶜ, q, b, m, aᶜ, ratio)
+
+@inline function carbonnodeallocation(model, φ, xᶜ, q, b, m, aᶜ, ratio, node, snapshot::CarbonAllocationSnapshot)
+    base = snapshot.values
+    @inbounds if q == base[node, 1] && b == base[node, 2] && ratio == base[node, 4]
+        return snapshot.allocations[node]
+    end
+    carbonallocation(model, φ, xᶜ, q, b, m, aᶜ, ratio)
+end
+
+function carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ, nodes::AbstractUnitRange, reuse...)
     indices = CartesianIndices(allocations)
     @inbounds for node in nodes
         i, j, k = Tuple(indices[node])
-        allocations[node] = carbonallocation(model, allocationbelief(grid, i), grid.xᶜ[j], values[node, 1], values[node, 2], m[k], aᶜ, ratios[node])
+        allocations[node] = carbonnodeallocation(model, allocationbelief(grid, i), grid.xᶜ[j], values[node, 1], values[node, 2], m[k], aᶜ, ratios[node], node, reuse...)
     end
 end
 
-function carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ)
+function carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ, reuse...)
     nodes = length(allocations)
     threads = Threads.nthreads()
     if threads == 1
-        carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ, 1:nodes)
+        carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ, 1:nodes, reuse...)
         return nothing
     end
 
     block = cld(nodes, threads)
     Threads.@threads for firstnode in 1:block:nodes
         lastnode = min(firstnode + block - 1, nodes)
-        carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ, firstnode:lastnode)
+        carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ, firstnode:lastnode, reuse...)
     end
     nothing
 end
@@ -167,11 +182,11 @@ function carbonoperator(model, grid, initial, policy)
 end
 
 "Fill flows + rate * next - (r + rate - generator) * current."
-function (operator::CarbonOperator)(residual, current, ratio, next, rate, aᶜ, m, velocity)
+function (operator::CarbonOperator)(residual, current, ratio, next, rate, aᶜ, m, velocity, reuse...)
     @unpack model, grid, allocations, privatesystem, governmentsystem = operator
     discount = model.household.r + rate
     government = model.government
-    carbonallocations!(allocations, ratio, model, grid, current, m, aᶜ)
+    carbonallocations!(allocations, ratio, model, grid, current, m, aᶜ, reuse...)
     carbonsystems!(privatesystem, governmentsystem, model, grid, m, velocity, allocations, discount)
 
     LA.mul!(view(residual, :, 1:2), privatesystem, view(current, :, 1:2))
@@ -208,14 +223,15 @@ struct CarbonPolicySolver{O,S,V,F,T,R}
     tolerance::T
     maxiters::Int
     relaxation::R
+    verbose::Int
 end
 
 "Solve (r + rate - generator) values = flows + rate * next. The stationary tail has rate = 0."
-function carbonsolver(model, grid, scale, initial, policy; tolerance=1e-7, maxiters=120, relaxation=0.7)
+function carbonsolver(model, grid, scale, initial, policy; tolerance=1e-7, maxiters=120, relaxation=0.7, verbose::Integer=1)
     operator = carbonoperator(model, grid, initial, policy)
     @unpack privatesystem, governmentsystem = operator
     residual = similar(initial, prod(size(grid)), 3)
-    CarbonPolicySolver(operator, scale, residual, similar(residual), LA.lu(privatesystem), LA.lu(governmentsystem), tolerance, maxiters, relaxation)
+    CarbonPolicySolver(operator, scale, residual, similar(residual), LA.lu(privatesystem), LA.lu(governmentsystem), tolerance, maxiters, relaxation, Int(verbose))
 end
 
 function (solver::CarbonPolicySolver)(current, ratio, next, rate, aᶜ, m, velocity)
@@ -232,6 +248,9 @@ function (solver::CarbonPolicySolver)(current, ratio, next, rate, aᶜ, m, veloc
         operator(residual, current, ratio, next, rate, aᶜ, m, velocity)
         gaps = SA.SVector(ntuple(j -> maximum(abs, view(residual, :, j)) / (r * scale[j]), 3))
         gap = maximum(gaps)
+        if solver.verbose >= 4
+            @info "Carbon valuation iteration" iteration rate residual=gap
+        end
         if gap <= tolerance
             return carbondiagnostics(model, grid, allocations, current, ratio, scale, gaps, iteration, tolerance)
         end
@@ -300,7 +319,7 @@ function carbonsliceguess!(current, ratio, next, k, previous::CarbonNonCommitted
     copyto!(ratio, view(previous.values, :, 4, k))
 end
 
-function solvecarbonpath(solver, model, announcement, grid, t, nodes, weights, costs, guess...; tailtolerance=5e-5, verbose=true, kwargs...)
+function solvecarbonpath(solver, model, announcement, grid, t, nodes, weights, costs, guess...; tailtolerance=5e-5, verbose::Integer=1, kwargs...)
     H, r = last(t), model.household.r
     mᴴ, velocity = carboncoordinates(model, grid, H)
     match = CarbonGrid(grid.ℓ, grid.xᶜ, mᴴ)
@@ -308,8 +327,8 @@ function solvecarbonpath(solver, model, announcement, grid, t, nodes, weights, c
     drift = model.dirty.η * model.dirty.kᵈ
     a = announcement(H)
     tailgrid = n -> CarbonGrid(grid.ℓ, grid.xᶜ, range(first(mᴴ); step=Δs, length=length(mᴴ) + ceil(Int, n * drift / (r * Δs))))
-    coarse, _ = solvecarbontail(solver, model, tailgrid(8), a, nodes, weights, guess...; kwargs...)
-    tail, scale = solvecarbontail(solver, model, tailgrid(10), a, nodes, weights, guess...; kwargs...)
+    coarse, _ = solvecarbontail(solver, model, tailgrid(8), a, nodes, weights, guess...; verbose, kwargs...)
+    tail, scale = solvecarbontail(solver, model, tailgrid(10), a, nodes, weights, guess...; verbose, kwargs...)
     terminal = carbonterminal(tail, match)
     previous = carbonterminal(coarse, match)
     tailerror = maximum(abs, (terminal[:, 1:3] .- previous[:, 1:3]) ./ transpose(scale))
@@ -317,7 +336,7 @@ function solvecarbonpath(solver, model, announcement, grid, t, nodes, weights, c
         error("The non-committed continuation is sensitive to the upper carbon boundary: $(tailerror).")
     end
 
-    if verbose
+    if verbose >= 1
         @info "Non-committed continuation" issuance=a.low carbonboundary=last(tail.grid.m) tailerror
     end
 
@@ -335,7 +354,7 @@ function solvecarbonpath(solver, model, announcement, grid, t, nodes, weights, c
     interior[end], iterations[end] = lastslice.interior, lastslice.iterations
 
     m = similar(mᴴ)
-    solve! = solver(model, grid, scale, terminal, first(policy); kwargs...)
+    solve! = solver(model, grid, scale, terminal, first(policy); verbose, kwargs...)
     for k in (dates - 1):-1:1
         @. m = grid.m + t[k] * velocity
         next, current = view(values, :, 1:3, k + 1), view(values, :, 1:3, k)
@@ -346,7 +365,7 @@ function solvecarbonpath(solver, model, announcement, grid, t, nodes, weights, c
         residuals[:, k] .= slice.residual
         gain[k], policygap[k], upperinvestment[k] = slice.gain, slice.policygap, slice.upperinvestment
         interior[k], iterations[k] = slice.interior, slice.iterations
-        if verbose && (k == dates - 1 || k == 1 || k % 10 == 0)
+        if verbose >= 3 || (verbose >= 2 && (k == dates - 1 || k == 1 || k % 10 == 0))
             @info "Non-committed backward equilibrium" t=t[k] iterations=iterations[k] residual=maximum(slice.residual) hidden=gain[k]
         end
     end

@@ -36,6 +36,8 @@ The last command in each block reads the committed, no-policy and simulated path
 
 ### Solver settings and saved results
 
+Pass `--verbose N` to the solve scripts, or use `verbose=N` when calling a solver from Julia. Level 0 suppresses routine output, level 1 prints summaries and saved paths, level 2 reports continuation progress, level 3 reports every time slice, and level 4 enables numerical traces where available. Errors and solver checks apply at every level.
+
 - **Committed.** Set `H` and `step` in `scripts/solve/committed.jl`. Both are in years. The solver chooses issuance on `[0,H]` and a constant issuance rate thereafter. It evaluates credit clearing at the right node and discounts each interval's private cash flows exactly. The default `quadrature` uses 48 Gauss-Laguerre nodes. The script prints `Saved committed solution` after checking the laws of motion, feasibility and sampled Hamiltonian gains. The JLD2 file includes state nodes, interval-average allocations and the continuation path.
 - **Non-committed.** The script reads the committed announcement and solves backwards on a log-odds, capacity and cumulative-carbon grid. In a mixed interval it clears each issuance regime separately and weights its flows and belief generator by duration. Continuation values come from the stationary equations under constant committed issuance. The script checks residuals, hidden-deviation gains, investment at the upper capacity boundary and sensitivity to the upper carbon boundary. Use `--source` to supply a committed JLD2 file explicitly.
 - **No policy.** The script traces the private saddle path at zero levy and accumulates emissions using the same carbon law.

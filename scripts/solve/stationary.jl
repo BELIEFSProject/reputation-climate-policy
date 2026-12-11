@@ -43,6 +43,7 @@ includet("../../src/solve/noncommitted/policy.jl")
 includet("../../src/solve/noncommitted/stationary.jl")
 
 options = parseparameterarguments(ARGS)
+verbose = get(options, :verbose, 1)
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration)
 aᶜ = 0.10 * model.dirty.η * model.dirty.kᵈ # Illustrative constant issuance.
@@ -56,17 +57,19 @@ tolerance = 1e-7
 
 ## Solve
 # check=false retains an unsuccessful candidate for inspection; converged still requires every check.
-guess = solvefulldeparture(model, aᶜ, grid; tolerance = min(tolerance, 1e-8), verbose = true)
+guess = solvefulldeparture(model, aᶜ, grid; tolerance = min(tolerance, 1e-8), verbose)
 initialtaxratio = 0.5 # inital tax ratio τⁿᶜ / τᶜ
-candidate = solvestationarynoncommitted(model, aᶜ, grid, initialtaxratio, guess; tolerance, maxiters=100, check=false)
+candidate = solvestationarynoncommitted(model, aᶜ, grid, initialtaxratio, guess; tolerance, maxiters=100, check=false, verbose)
 evaluation = candidate.evaluation
 
 ## Diagnostics
-Printf.@printf("Constant issuance %.4f; accepted candidate: %s; retcode: %s\n", aᶜ, string(candidate.converged), string(candidate.solution.retcode))
-Printf.@printf("Scaled equations: q=%.3e vd=%.3e vc=%.3e government=%.3e policy=%.3e\n", candidate.residuals...)
-Printf.@printf("Physical PDE residuals: q=%.3e vd=%.3e vc=%.3e government=%.3e\n", evaluation.residuals...)
-Printf.@printf("Hidden-deviation gain %.3e; interior policy nodes %d\n", maximum(evaluation.gain), count(==(:interior), candidate.regions))
-Printf.@printf("Levy ratio range [%.6f, %.6f]; first belief-cell value difference %.3e\n", extrema(candidate.ratio)..., maximum(abs, evaluation.u[2, :] - evaluation.u[1, :]))
+if verbose >= 1
+    Printf.@printf("Constant issuance %.4f; accepted candidate: %s; retcode: %s\n", aᶜ, string(candidate.converged), string(candidate.solution.retcode))
+    Printf.@printf("Scaled equations: q=%.3e vd=%.3e vc=%.3e government=%.3e policy=%.3e\n", candidate.residuals...)
+    Printf.@printf("Physical PDE residuals: q=%.3e vd=%.3e vc=%.3e government=%.3e\n", evaluation.residuals...)
+    Printf.@printf("Hidden-deviation gain %.3e; interior policy nodes %d\n", maximum(evaluation.gain), count(==(:interior), candidate.regions))
+    Printf.@printf("Levy ratio range [%.6f, %.6f]; first belief-cell value difference %.3e\n", extrema(candidate.ratio)..., maximum(abs, evaluation.u[2, :] - evaluation.u[1, :]))
+end
 if !candidate.converged
     @warn "The trial partition is not a verified equilibrium; inspect residuals before interpreting its policy."
 end

@@ -142,12 +142,12 @@ function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid::AbstractN
 end
 
 function solvestationarynoncommitted(government::CostlessGovernment, model::AbstractModel, aᶜ, grid::NonCommittedGrid, initialtaxratio; tolerance=1e-7, kwargs...)
-    guess = evaluatenoncommitted(model, aᶜ, fill(aᶜ, size(grid)), grid; tolerance=min(tolerance, 1e-8), verbose=false)
+    guess = evaluatenoncommitted(model, aᶜ, fill(aᶜ, size(grid)), grid; tolerance=min(tolerance, 1e-8), verbose=0)
     solvestationarynoncommitted(government, model, aᶜ, grid, initialtaxratio, guess; tolerance, kwargs...)
 end
 
 function solvestationarynoncommitted(government::Government, model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, initialtaxratio; tolerance=1e-7, kwargs...)
-    guess = solvefulldeparture(model, aᶜ, grid; tolerance=min(tolerance, 1e-8), verbose=false)
+    guess = solvefulldeparture(model, aᶜ, grid; tolerance=min(tolerance, 1e-8), verbose=0)
     solvestationarynoncommitted(government, model, aᶜ, grid, initialtaxratio, guess; tolerance, kwargs...)
 end
 
@@ -160,14 +160,14 @@ function solvestationarynoncommitted(::CostlessGovernment, model::AbstractModel,
 end
 
 "Stationary regular policy FOC with a damped policy-evaluation warm start."
-function solvestationarynoncommitted(government::Government, model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, initialtaxratio, guess::NonCommittedEvaluation; tolerance=1e-7, verbose=true, warmstartiters=200, policyrelaxation=0.1, kwargs...)
+function solvestationarynoncommitted(government::Government, model::AbstractModel, aᶜ, grid::AbstractNonCommittedGrid, initialtaxratio, guess::NonCommittedEvaluation; tolerance=1e-7, verbose::Integer=1, warmstartiters=200, policyrelaxation=0.1, kwargs...)
     ratio = stationaryratio(initialtaxratio, grid)
     ratio[1, :] .= zero(eltype(ratio))
     ratio[end, :] .= zero(eltype(ratio))
     coordinates = beliefnodes(grid)
     step = coordinates[2] - coordinates[1]
     for iteration in 1:warmstartiters
-        guess = evaluatenoncommitted(fixedstocktaxallocation, model, aᶜ, ratio, grid, guess; tolerance=min(tolerance, 1e-8), verbose=false)
+        guess = evaluatenoncommitted(fixedstocktaxallocation, model, aᶜ, ratio, grid, guess; tolerance=min(tolerance, 1e-8), verbose=0)
         proposal = zero(ratio)
         for j in axes(ratio, 2), i in 2:size(ratio, 1)-1
             a = guess.allocations[i, j]
@@ -176,7 +176,7 @@ function solvestationarynoncommitted(government::Government, model::AbstractMode
         end
         gap = maximum(abs, proposal - ratio)
         ratio .+= policyrelaxation .* (proposal .- ratio)
-        if verbose && (iteration == 1 || iteration % 10 == 0)
+        if verbose >= 3 || (verbose >= 2 && (iteration == 1 || iteration % 10 == 0))
             @info "Regular-policy warm start" iteration gap
         end
         if gap <= tolerance
@@ -192,11 +192,11 @@ stationaryregions(::Government, evaluation; tolerance) = policyregions(evaluatio
 stationaryregions(::CostlessGovernment, evaluation; tolerance) = replace(policyregions(evaluation; tolerance), :interior => :singular)
 
 "Warm the coupled logit equations in artificial time before imposing exact stationarity."
-function solvestationarynoncommitted(government::Government, model::AbstractModel, aᶜ, grid::LogitGrid, initialtaxratio, guess::NonCommittedEvaluation; tolerance=1e-7, verbose=true, warmstartiters=100, warmstartstep=5., maxiters=100, kwargs...)
+function solvestationarynoncommitted(government::Government, model::AbstractModel, aᶜ, grid::LogitGrid, initialtaxratio, guess::NonCommittedEvaluation; tolerance=1e-7, verbose::Integer=1, warmstartiters=100, warmstartstep=5., maxiters=100, kwargs...)
     ratio = stationaryratio(initialtaxratio, grid)
     ratio[1, :] .= zero(eltype(ratio))
     ratio[end, :] .= zero(eltype(ratio))
-    guess = evaluatenoncommitted(fixedstocktaxallocation, model, aᶜ, ratio, grid, guess; tolerance=min(tolerance, 1e-8), verbose=false)
+    guess = evaluatenoncommitted(fixedstocktaxallocation, model, aᶜ, ratio, grid, guess; tolerance=min(tolerance, 1e-8), verbose=0)
     values = hcat(vec(guess.q), vec(guess.vᵈ), vec(guess.vᶜ), vec(guess.u), vec(ratio))
     scale = SA.SVector(ntuple(j -> max(maximum(abs, view(values, :, j)), one(eltype(values))), 5))
     stationary = NonCommittedStationaryParameters(model, grid, aᶜ, falses(size(grid)), scale)
@@ -233,7 +233,7 @@ function solvestationarynoncommitted(government::Government, model::AbstractMode
         copyto!(state, solution.u)
         stationaryresidual!(residual, state, stationary)
         gap = maximum(abs, residual)
-        if verbose && (iteration == 1 || iteration % 10 == 0)
+        if verbose >= 3 || (verbose >= 2 && (iteration == 1 || iteration % 10 == 0))
             @info "Coupled logit warm start" iteration step residual=gap
         end
         if gap <= sqrt(tolerance)
@@ -246,12 +246,12 @@ function solvestationarynoncommitted(government::Government, model::AbstractMode
 end
 
 "Shared scaled nonlinear solve after government-specific initialisation."
-function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid, singular, ratio, guess; tolerance=1e-7, maxiters=100, verbose=true, check=true)
+function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid, singular, ratio, guess; tolerance=1e-7, maxiters=100, verbose::Integer=1, check=true)
     values = hcat(vec(guess.q), vec(guess.vᵈ), vec(guess.vᶜ), vec(guess.u), vec(ratio))
     solvestationarynoncommitted(model, aᶜ, grid, singular, values; tolerance, maxiters, verbose, check)
 end
 
-function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid, singular, values::AbstractMatrix; tolerance=1e-7, maxiters=100, verbose=true, check=true)
+function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid, singular, values::AbstractMatrix; tolerance=1e-7, maxiters=100, verbose::Integer=1, check=true)
     dimensions = size(grid)
     scale = SA.SVector(ntuple(j -> max(maximum(abs, view(values, :, j)), one(eltype(values))), 5))
     parameters = NonCommittedStationaryParameters(model, grid, aᶜ, BitMatrix(singular), scale)
@@ -265,7 +265,7 @@ function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid, singular,
     problem = SciMLBase.NonlinearProblem(equations, initialstate, parameters; lb=vec(lower), ub=vec(upper))
     # Native bounds retain exact pooling and never require clipping an invalid trial policy.
     algorithm = NonlinearSolve.BoundedTrustRegion(; autodiff=ADTypes.AutoFiniteDiff(), concrete_jac=true)
-    solution = NonlinearSolve.solve(problem, algorithm; abstol=tolerance, reltol=zero(tolerance), maxiters, show_trace=Val(verbose))
+    solution = NonlinearSolve.solve(problem, algorithm; abstol=tolerance, reltol=zero(tolerance), maxiters, show_trace=Val(verbose >= 4))
     residual = similar(solution.u)
     stationaryresidual!(residual, solution.u, parameters)
     blocks = reshape(residual, :, 5)
@@ -283,7 +283,7 @@ function solvestationarynoncommitted(model::AbstractModel, aᶜ, grid, singular,
     valid = SciMLBase.successful_retcode(solution) && maximum(residuals) <= tolerance && maximum(gain) <= tolerance && upperinvestment <= tolerance && admissiblepolicy
     regions = stationaryregions(model.government, evaluation; tolerance=sqrt(tolerance))
     result = NonCommittedStationarySolution(parameters, evaluation, ratio, closure, residuals, regions, solution, valid)
-    if verbose
+    if verbose >= 1
         @info "Stationary government equilibrium" retcode=solution.retcode residuals gain=maximum(gain) upperinvestment admissiblepolicy
     end
     if check && !valid

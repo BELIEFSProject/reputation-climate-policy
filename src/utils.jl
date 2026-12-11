@@ -62,7 +62,7 @@ function BoundedColouredJacobian(equations!, state, colours, controls, prototype
 end
 
 "Colour the finite differences and perturb unit-interval coordinates towards the interior."
-function (differentiate!::BoundedColouredJacobian)(jacobian, state, parameters)
+function (differentiate!::BoundedColouredJacobian)(jacobian, state, parameters, base...)
     equations! = differentiate!.equations!
     direction, trial = differentiate!.direction, differentiate!.trial
     for j in differentiate!.controls
@@ -72,7 +72,7 @@ function (differentiate!::BoundedColouredJacobian)(jacobian, state, parameters)
         trial .= state .+ direction .* offset
         equations!(residual, trial, parameters)
     end
-    FiniteDiff.finite_difference_jacobian!(jacobian, shifted!, differentiate!.offset, differentiate!.cache; sparsity=jacobian)
+    FiniteDiff.finite_difference_jacobian!(jacobian, shifted!, differentiate!.offset, differentiate!.cache, base...; sparsity=jacobian)
     for column in axes(jacobian, 2), index in SparseArrays.nzrange(jacobian, column)
         SparseArrays.nonzeros(jacobian)[index] *= direction[column]
     end

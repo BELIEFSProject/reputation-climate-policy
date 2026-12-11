@@ -35,6 +35,7 @@ includet("../../src/solve/noclimate/dynamics.jl")
 includet("../../src/solve/noclimate/observables.jl")
 
 options = parseparameterarguments(ARGS)
+verbose = get(options, :verbose, 1)
 calibration = Calibration(options)
 household = Household(calibration)
 firm = CESFirm(calibration)
@@ -51,7 +52,9 @@ xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
 ## Solve
 solution, origin, ū = solvenoclimate(model, xᶜ₀)
 initialstate = solution(origin)
-Printf.@printf("No-climate benchmark: initial xc=%.8f q=%.8f; terminal xc=%.8f q=%.8f; stationary residual=%.3e\n", initialstate[1], initialstate[2], ū[1], ū[2], maximum(abs, dynamics(ū, model, 0.)))
+if verbose >= 1
+    Printf.@printf("No-climate benchmark: initial xc=%.8f q=%.8f; terminal xc=%.8f q=%.8f; stationary residual=%.3e\n", initialstate[1], initialstate[2], ū[1], ū[2], maximum(abs, dynamics(ū, model, 0.)))
+end
 
 ## Figures
 times = range(0., max(-origin, 150.); length=501)

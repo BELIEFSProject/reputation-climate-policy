@@ -44,6 +44,7 @@ include("../../src/utils/arguments.jl")
 ## Saved announcement
 # Reuse the sampled announcement and terminal private values; no Ramsey problem is solved here.
 options = parseparameterarguments(ARGS)
+verbose = get(options, :verbose, 1)
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration)
 source = get(options, :source) do
@@ -70,10 +71,12 @@ tolerance = 1e-7
 ## Stationary continuation
 values = previous[:, :, end]
 ratio = reshape(values[:, 5], size(grid))
-guess = evaluatenoncommitted(fixedstocktaxallocation, model, a∞, ratio, grid, values[:, 1:3]; verbose=false)
-terminal = solvestationarynoncommitted(model, a∞, grid, ratio, guess; tolerance)
-Printf.@printf("Original upper-capacity ratios: %s\n", string(round.(ratio[:, end]; digits=5)))
-Printf.@printf("Updated upper-capacity ratios:  %s\n", string(round.(terminal.ratio[:, end]; digits=5)))
+guess = evaluatenoncommitted(fixedstocktaxallocation, model, a∞, ratio, grid, values[:, 1:3]; verbose=max(0, verbose - 1))
+terminal = solvestationarynoncommitted(model, a∞, grid, ratio, guess; tolerance, verbose)
+if verbose >= 2
+    Printf.@printf("Original upper-capacity ratios: %s\n", string(round.(ratio[:, end]; digits=5)))
+    Printf.@printf("Updated upper-capacity ratios:  %s\n", string(round.(terminal.ratio[:, end]; digits=5)))
+end
 
 ## Belief refinement
 refinedgrid = NonCommittedGrid(range(first(grid.φ), last(grid.φ), 2length(grid.φ) - 1), grid.xᶜ)
@@ -89,18 +92,24 @@ for j in eachindex(grid.xᶜ), i in eachindex(refinedgrid.φ)
     end
 end
 refinedratio = reshape(refinedvalues[:, 5], size(refinedgrid))
-refinedguess = evaluatenoncommitted(fixedstocktaxallocation, model, a∞, refinedratio, refinedgrid, refinedvalues[:, 1:3]; verbose=false)
-refinedterminal = solvestationarynoncommitted(model, a∞, refinedgrid, refinedratio, refinedguess; tolerance)
-Printf.@printf("Refined upper-capacity ratios:  %s\n", string(round.(refinedterminal.ratio[:, end]; digits=5)))
-Printf.@printf("Belief refinement: ratio difference %.3e; government-value difference %.3e\n", maximum(abs, refinedterminal.ratio[1:2:end, :] - terminal.ratio), maximum(abs, refinedterminal.evaluation.u[1:2:end, :] - terminal.evaluation.u))
+refinedguess = evaluatenoncommitted(fixedstocktaxallocation, model, a∞, refinedratio, refinedgrid, refinedvalues[:, 1:3]; verbose=max(0, verbose - 1))
+refinedterminal = solvestationarynoncommitted(model, a∞, refinedgrid, refinedratio, refinedguess; tolerance, verbose)
+if verbose >= 2
+    Printf.@printf("Refined upper-capacity ratios:  %s\n", string(round.(refinedterminal.ratio[:, end]; digits=5)))
+    Printf.@printf("Belief refinement: ratio difference %.3e; government-value difference %.3e\n", maximum(abs, refinedterminal.ratio[1:2:end, :] - terminal.ratio), maximum(abs, refinedterminal.evaluation.u[1:2:end, :] - terminal.evaluation.u))
+end
 
 ## Time-dependent solution
-solution = solvenoncommitted(model, aᶜ, grid, t, terminal; tolerance)
+solution = solvenoncommitted(model, aᶜ, grid, t, terminal; tolerance, verbose)
 filename = savenoncommitted(noncommittedfilename(model), solution) do file
     file["problem/source"] = abspath(source)
 end
-Printf.@printf("Time-dependent residual %.3e; hidden gain %.3e\n", maximum(solution.residuals), maximum(solution.gain))
-@info "Saved corrected non-committed equilibrium" filename
+if verbose >= 1
+    Printf.@printf("Time-dependent residual %.3e; hidden gain %.3e\n", maximum(solution.residuals), maximum(solution.gain))
+end
+if verbose >= 1
+    @info "Saved corrected non-committed equilibrium" filename
+end
 
 ## Figures
 CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=16)
@@ -121,4 +130,6 @@ CairoMakie.axislegend(axis; position=:rt)
 figurefile = joinpath("figures", "noncommitted", splitext(basename(filename))[1] * "-beliefs.png")
 mkpath(dirname(figurefile))
 CairoMakie.save(figurefile, figure)
-@info "Saved belief-grid comparison" figurefile
+if verbose >= 1
+    @info "Saved belief-grid comparison" figurefile
+end

@@ -139,11 +139,11 @@ function solvecommitted(model::CumulativeModel, xᶜ₀, reference::CommittedAll
 end
 
 "Committed BVP with irreversible investment and stationary terminal complementarity."
-function solvecommitted(model::CumulativeModel, xᶜ₀, guess, scale::AbstractVector, horizon; nodes = 151, tolerance = 1e-8, maxiters = 80, verbose = true)
+function solvecommitted(model::CumulativeModel, xᶜ₀, guess, scale::AbstractVector, horizon; nodes = 151, tolerance = 1e-8, maxiters = 80, verbose::Integer=1)
     solvecommitted(CommittedParameters(model, xᶜ₀), guess, scale, horizon; nodes, tolerance, maxiters, verbose)
 end
 
-function solvecommitted(physical::AbstractCommittedParameters, guess, scale::AbstractVector{T}, horizon; nodes = 151, tolerance = 1e-8, maxiters = 80, static = Threads.nthreads() > 1, verbose = true) where T
+function solvecommitted(physical::AbstractCommittedParameters, guess, scale::AbstractVector{T}, horizon; nodes = 151, tolerance = 1e-8, maxiters = 80, static = Threads.nthreads() > 1, verbose::Integer=1) where T
     parameters = ScaledCommittedParameters(physical, horizon, scale)
 
     initialguess = Base.Fix{3}(scaledguess, (guess, scale))
@@ -158,13 +158,13 @@ function solvecommitted(physical::AbstractCommittedParameters, guess, scale::Abs
     platform = BVD.BoundaryValueDiffEqMIRK.CPU(; static)
     alg = BVD.MIRK3(; jac_alg, nlsolve, platform)
 
-    if verbose
+    if verbose >= 2
         @info "Solving the committed BVP" horizon nodes tolerance maxiters
     end
 
-    nlsolve_kwargs = (; abstol = tolerance, reltol = tolerance, maxiters, show_trace = Val(verbose))
+    nlsolve_kwargs = (; abstol = tolerance, reltol = tolerance, maxiters, show_trace = Val(verbose >= 4))
     dt = inv(nodes - 1)
-    solution = BVD.solve(problem, alg; dt, adaptive = false, abstol = tolerance, reltol = tolerance, nlsolve_kwargs, verbose)
+    solution = BVD.solve(problem, alg; dt, adaptive = false, abstol = tolerance, reltol = tolerance, nlsolve_kwargs, verbose=verbose >= 1)
 
     BVD.BoundaryValueDiffEqMIRK.interp_setup!(solution.interp.cache)
     if !SciMLBase.successful_retcode(solution) || maximum(abs, solution.resid) > tolerance
@@ -226,20 +226,20 @@ function solvecommitted(model::CumulativeModel, xᶜ₀, reference::CommittedAll
 end
 
 "Extend the horizon until the earlier path and stationary tail converge, retaining calendar mesh resolution."
-function solvecommitted(model::CumulativeModel, xᶜ₀, guess, scale::AbstractVector, horizon, step; nodes = 11, continuationnodes = min(nodes, 5), tolerance = 1e-8, maxiters = 40, horizontolerance = 1e-4, horizonlimit = 600., minimumstep = 0.5, static = Threads.nthreads() > 1, verbose = true)
+function solvecommitted(model::CumulativeModel, xᶜ₀, guess, scale::AbstractVector, horizon, step; nodes = 11, continuationnodes = min(nodes, 5), tolerance = 1e-8, maxiters = 40, horizontolerance = 1e-4, horizonlimit = 600., minimumstep = 0.5, static = Threads.nthreads() > 1, verbose::Integer=1)
     solvecommitted(CommittedParameters(model, xᶜ₀), guess, scale, horizon, step; nodes, continuationnodes, tolerance, maxiters, horizontolerance, horizonlimit, minimumstep, static, verbose)
 end
 
-function solvecommitted(parameters::AbstractCommittedParameters, guess, scale::AbstractVector, horizon, step; nodes = 11, continuationnodes = min(nodes, 5), tolerance = 1e-8, maxiters = 40, horizontolerance = 1e-4, horizonlimit = 600., minimumstep = 0.5, static = Threads.nthreads() > 1, verbose = true)
-    if verbose
+function solvecommitted(parameters::AbstractCommittedParameters, guess, scale::AbstractVector, horizon, step; nodes = 11, continuationnodes = min(nodes, 5), tolerance = 1e-8, maxiters = 40, horizontolerance = 1e-4, horizonlimit = 600., minimumstep = 0.5, static = Threads.nthreads() > 1, verbose::Integer=1)
+    if verbose >= 2
         @info "Starting horizon continuation" horizon continuationnodes nodes horizontolerance horizonlimit static
     end
     continuationspacing = horizon / (continuationnodes - 1)
     finalspacing = horizon / (nodes - 1)
-    solution, scale = solvecommitted(parameters, guess, scale, horizon; nodes = continuationnodes, tolerance, maxiters, static, verbose = false)
+    solution, scale = solvecommitted(parameters, guess, scale, horizon; nodes = continuationnodes, tolerance, maxiters, static, verbose)
     drift = committeddrift(solution, scale)
     history = [CommittedHorizon(horizon, maximum(abs, solution.resid), Inf, drift, length(solution.t), solution.original.stats.nsteps)]
-    if verbose
+    if verbose >= 2
         @info "Initial committed horizon converged" horizon residual = maximum(abs, solution.resid) drift nodes = length(solution.t)
     end
     while horizon < horizonlimit
@@ -247,13 +247,13 @@ function solvecommitted(parameters::AbstractCommittedParameters, guess, scale::A
         nextnodes = ceil(Int, next / continuationspacing) + 1
         nextguess = Base.Fix2(committedguess, (solution, scale, next))
         candidate = try
-            first(solvecommitted(parameters, nextguess, scale, next; nodes = nextnodes, tolerance, maxiters, static, verbose = false))
+            first(solvecommitted(parameters, nextguess, scale, next; nodes = nextnodes, tolerance, maxiters, static, verbose))
         catch failure
             if !(failure isa CommittedSolveFailure)
                 rethrow()
             end
             step /= 2
-            if verbose
+            if verbose >= 2
                 @info "Reducing the horizon increment" horizon step residual = maximum(abs, failure.solution.resid)
             end
             if step < minimumstep
@@ -264,7 +264,7 @@ function solvecommitted(parameters::AbstractCommittedParameters, guess, scale::A
         change = committedchange(solution, candidate, scale)
         drift = committeddrift(candidate, scale)
         push!(history, CommittedHorizon(next, maximum(abs, candidate.resid), change, drift, length(candidate.t), candidate.original.stats.nsteps))
-        if verbose
+        if verbose >= 2
             @info "Horizon continuation" horizon = next change drift nodes = length(candidate.t)
         end
         solution, horizon = candidate, next
@@ -272,11 +272,11 @@ function solvecommitted(parameters::AbstractCommittedParameters, guess, scale::A
             finalnodes = max(ceil(Int, horizon / finalspacing) + 1, 2 * length(solution.t) - 1)
             for _ in 1:3
                 finalguess = Base.Fix2(committedguess, (solution, scale, horizon))
-                refined, scale = solvecommitted(parameters, finalguess, scale, horizon; nodes=finalnodes, tolerance, maxiters, static, verbose=false)
+                refined, scale = solvecommitted(parameters, finalguess, scale, horizon; nodes=finalnodes, tolerance, maxiters, static, verbose)
                 refinementchange = committedchange(solution, refined, scale, 1.)
                 refinementdrift = committeddrift(refined, scale)
                 push!(history, CommittedHorizon(horizon, maximum(abs, refined.resid), refinementchange, refinementdrift, length(refined.t), refined.original.stats.nsteps))
-                if verbose
+                if verbose >= 2
                     @info "Committed mesh refinement" horizon nodes=length(refined.t) change=refinementchange
                 end
                 if refinementchange <= horizontolerance

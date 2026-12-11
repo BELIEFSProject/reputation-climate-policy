@@ -43,13 +43,16 @@ includet("../../src/utils/arguments.jl")
 includet("../../src/utils/saving.jl")
 
 options = parseparameterarguments(ARGS)
+verbose = get(options, :verbose, 1)
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
 xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
 
 ## Solve
 # Climate parameters are illustrative in normalised emissions units; only γᵀ follows Dietz–Venmans.
-@info "Cumulative-carbon climate" curvature=model.climate.γ response=model.climate.β initialcarbon=model.climate.m₀ initialwarming=model.climate.β*model.climate.m₀
+if verbose >= 2
+    @info "Cumulative-carbon climate" curvature=model.climate.γ response=model.climate.β initialcarbon=model.climate.m₀ initialwarming=model.climate.β*model.climate.m₀
+end
 horizon, step = 10., 10.
 nodes = 11
 τguess = 0.1 * model.dirty.γᵈ * model.dirty.kᵈ / model.dirty.η
@@ -65,7 +68,7 @@ else
     committedguess(parameters, reference, horizon)
 end
 
-solution, scale, history = solvecommitted(parameters, guess, scale, horizon, step; nodes, tolerance=1e-8, maxiters=40, horizontolerance=1e-4, horizonlimit=600., verbose=true)
+solution, scale, history = solvecommitted(parameters, guess, scale, horizon, step; nodes, tolerance=1e-8, maxiters=40, horizontolerance=1e-4, horizonlimit=600., verbose)
 
 ## Diagnostics
 states = map(u -> SA.SVector{10}(u) .* scale, solution.u)
@@ -96,8 +99,10 @@ if !(tailerror <= 1e-7)
     error("The carbon continuation needs more quadrature nodes: scaled discrepancy=$(tailerror).")
 end
 
-Printf.@printf("Horizon %.1f years; xc: %.6f → %.6f; carbon: %.6f → %.6f\n", solution.prob.p.horizon, initial[1], terminal[1], initial[5], terminal[5])
-Printf.@printf("Scaled BVP residual %.3e; feasibility %.3e; private valuation %.3e; carbon balance %.3e; carbon valuation %.3e; tail quadrature %.3e\n", maximum(abs, solution.resid), feasibility, maximum(abs, valuationresiduals), carbonresiduals[1], carbonresiduals[2], tailerror)
+if verbose >= 1
+    Printf.@printf("Horizon %.1f years; xc: %.6f → %.6f; carbon: %.6f → %.6f\n", solution.prob.p.horizon, initial[1], terminal[1], initial[5], terminal[5])
+    Printf.@printf("Scaled BVP residual %.3e; feasibility %.3e; private valuation %.3e; carbon balance %.3e; carbon valuation %.3e; tail quadrature %.3e\n", maximum(abs, solution.resid), feasibility, maximum(abs, valuationresiduals), carbonresiduals[1], carbonresiduals[2], tailerror)
+end
 
 ## Save
 filename = savecommitted(committedfilename(model), solution, scale, model) do file
@@ -109,7 +114,9 @@ filename = savecommitted(committedfilename(model), solution, scale, model) do fi
         file["diagnostics/continuation/$(name)"] = map(stage -> getfield(stage, name), history)
     end
 end
-@info "Saved cumulative-carbon committed solution" filename
+if verbose >= 1
+    @info "Saved cumulative-carbon committed solution" filename
+end
 
 ## Figures
 if isinteractive()

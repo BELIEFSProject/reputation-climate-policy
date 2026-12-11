@@ -46,6 +46,7 @@ includet("../../src/utils/arguments.jl")
 ## Saved announcement
 # Select the saved announcement to reuse; run from the project root.
 options = parseparameterarguments(ARGS)
+verbose = get(options, :verbose, 1)
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration)
 source = get(options, :source) do
@@ -75,9 +76,11 @@ terminals = map(domains) do bound
     ratio = reshape(values[:, 5], size(grid))
     ratio[1, :] .= 0
     ratio[end, :] .= 0
-    guess = evaluatenoncommitted(fixedstocktaxallocation, model, a∞, ratio, grid, values[:, 1:3]; verbose=false)
-    candidate = solvestationarynoncommitted(model, a∞, grid, ratio, guess; tolerance, verbose=false)
-    @info "Stationary logit domain" bound nodes=size(grid) residual=maximum(candidate.residuals) gain=maximum(candidate.evaluation.gain)
+    guess = evaluatenoncommitted(fixedstocktaxallocation, model, a∞, ratio, grid, values[:, 1:3]; verbose=max(0, verbose - 1))
+    candidate = solvestationarynoncommitted(model, a∞, grid, ratio, guess; tolerance, verbose=max(0, verbose - 1))
+    if verbose >= 2
+        @info "Stationary logit domain" bound nodes=size(grid) residual=maximum(candidate.residuals) gain=maximum(candidate.evaluation.gain)
+    end
     candidate
 end
 for k in 2:length(terminals)
@@ -90,7 +93,7 @@ end
 ## Time-dependent equilibrium
 terminal = last(terminals)
 grid = terminal.parameters.grid
-solution = solvenoncommitted(model, aᶜ, grid, t, terminal; tolerance)
+solution = solvenoncommitted(model, aᶜ, grid, t, terminal; tolerance, verbose)
 filename = savenoncommitted(noncommittedfilename(model), solution) do file
     file["problem/source"] = abspath(source)
     file["diagnostics/logitdomains"] = collect(domains)
@@ -102,8 +105,12 @@ filename = savenoncommitted(noncommittedfilename(model), solution) do file
         file["diagnostics/domain/$(k)/residuals"] = collect(candidate.residuals)
     end
 end
-Printf.@printf("Logit path: residual %.3e; hidden gain %.3e; upper investment %.3e\n", maximum(solution.residuals), maximum(solution.gain), maximum(solution.upperinvestment))
-@info "Saved logit equilibrium and domain checks" filename
+if verbose >= 1
+    Printf.@printf("Logit path: residual %.3e; hidden gain %.3e; upper investment %.3e\n", maximum(solution.residuals), maximum(solution.gain), maximum(solution.upperinvestment))
+end
+if verbose >= 1
+    @info "Saved logit equilibrium and domain checks" filename
+end
 
 ## Figures
 CairoMakie.set_theme!(CairoMakie.theme_latexfonts(); fontsize=16)
@@ -125,5 +132,7 @@ CairoMakie.axislegend(axis; position=:rt)
 figurefile = joinpath("figures", "noncommitted", splitext(basename(filename))[1] * "-logit.png")
 mkpath(dirname(figurefile))
 CairoMakie.save(figurefile, figure)
-@info "Saved logit comparison" figurefile
+if verbose >= 1
+    @info "Saved logit comparison" figurefile
+end
 figure

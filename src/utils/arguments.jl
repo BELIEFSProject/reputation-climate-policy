@@ -41,6 +41,9 @@ function calibrationargumentsettings()
             arg_type = String
             default = "baldwin"
             help = "Calibration preset: baldwin, illustrative or electricity; individual parameter overrides take precedence."
+        "--verbose"
+            arg_type = Int
+            help = "Solver output level (default 1): 0 quiet, 1 summaries, 2 progress, 3 detailed progress, 4 numerical traces where available."
         "--preferred-tax"
             arg_type = Float64
             dest_name = "preferredtax"

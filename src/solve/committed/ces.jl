@@ -12,21 +12,30 @@ function energyallocation(model, xᵈ, xᶜ, b)
 end
 
 "A supplied dirty price determines dirty supply, composite energy and the energy–labour ratio directly."
-function priceallocation(pᵈ, (model, xᶜ, b, taxrule), smoothing=0.)
+function priceinputs(pᵈ, (model, xᶜ, _, taxrule))
     τ = taxrule(pᵈ)
     xᵈ = dirtyoutput(pᵈ, τ, model.dirty)
 
     x = energyaggregate(xᵈ, xᶜ, model.energy)
     p = pᵈ / first(energymarginals(xᵈ, xᶜ, model.energy))
 
-    z = inputratio(p, x, model)
+    inputratio(p, x, model), x, xᵈ, τ
+end
+
+function priceallocation(pᵈ, parameters, smoothing=0.)
+    model, _, b, _ = parameters
+    z, _, xᵈ, τ = priceinputs(pᵈ, parameters)
     collateralproduction(model, z, b, smoothing), xᵈ, τ
 end
 
 function dirtypriceresidual(pᵈ, parameters, smoothing=0.)
-    model, xᶜ, _, _ = parameters
-    production, xᵈ, _ = priceallocation(pᵈ, parameters, smoothing)
-    production.x - energyaggregate(xᵈ, xᶜ, model.energy)
+    model, _, b, _ = parameters
+    @unpack household, firm, bank = model
+    z, x, _, _ = priceinputs(pᵈ, parameters)
+    constrained = constrainedlabour(z, lendinglimit(b, bank), household, firm, bank.δᴸ)
+    unconstrained = unconstrainedlabour(z, household, firm, household.r, bank.δᴸ)
+    n = creditlabour(constrained, unconstrained, unconstrained - constrained, smoothing)
+    z * n - x
 end
 
 "Clear dirty-energy supply against its sector price; taxrule gives the expected levy."

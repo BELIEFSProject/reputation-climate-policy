@@ -40,6 +40,7 @@ includet("../../src/utils/arguments.jl")
 ## Policies
 # Run from the project root; overrides select the matching saved equilibrium.
 options = parseparameterarguments(ARGS)
+verbose = get(options, :verbose, 1)
 calibration = Calibration(options)
 source = markovsource(options, calibration)
 noncommitted, horizon = loadmarkov(source, Val(:noncommitted))
@@ -72,10 +73,14 @@ for (name, paths) in zip(names, ensembles)
     end
 
     exits = count(path -> path.retcode == SciMLBase.ReturnCode.Terminated, paths.u)
-    @info "Government simulation" government=name trajectories exits horizon
+    if verbose >= 2
+        @info "Government simulation" government=name trajectories exits horizon
+    end
 end
 filename = savesimulations(simulationfilename("government", model, source), source, ensembles, names, seed, dt)
-@info "Saved simulations" filename
+if verbose >= 1
+    @info "Saved simulations" filename
+end
 
 ## Figures
 # Compare all paths over their common support; never condition means on surviving inside the grid.

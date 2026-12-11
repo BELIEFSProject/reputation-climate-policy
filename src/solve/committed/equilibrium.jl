@@ -106,6 +106,13 @@ productionallocation(model, z, vᵈ, vᶜ) = productionallocation(model, z, coll
 
 productionallocation(model, z, b) = collateralproduction(model, z, b, 0.)
 
+@inline function creditlabour(constrained, unconstrained, gap, smoothing)
+    if abs(gap) < smoothing
+        return (constrained + unconstrained - (gap^2 + smoothing^2) / (2smoothing)) / 2
+    end
+    gap > 0. ? constrained : unconstrained
+end
+
 function collateralproduction(model, z, b, smoothing)
     @unpack household, firm, bank = model
     ϕ = inversefrisch(household)
@@ -117,15 +124,15 @@ function collateralproduction(model, z, b, smoothing)
     unconstrainedz = (1 - firm.ρ) * share * unconstrained / (ϕ * z)
     constrainedb = constrained / ((1 + ϕ) * bank.κₗ * L̄)
     gap = unconstrained - constrained
+    n = creditlabour(constrained, unconstrained, gap, smoothing)
     if abs(gap) < smoothing
         # A smooth minimum near credit clearing. Outside this interval the allocation is exact.
-        n = (constrained + unconstrained - (gap^2 + smoothing^2) / (2smoothing)) / 2
         weight = (1 + gap / smoothing) / 2
         nz, nb = weight * constrainedz + (1 - weight) * unconstrainedz, weight * constrainedb
     elseif gap > 0.
-        n, nz, nb = constrained, constrainedz, constrainedb
+        nz, nb = constrainedz, constrainedb
     else
-        n, nz, nb = unconstrained, unconstrainedz, zero(unconstrained)
+        nz, nb = unconstrainedz, zero(unconstrained)
     end
     p = energyprice(z, n, household, firm)
     output = y(n, z, firm)

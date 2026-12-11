@@ -49,7 +49,7 @@ end
 function (equations!::CarbonCoupledEquations)(out, scaled, parameters)
     @unpack operator, scale, physical = equations!
     @unpack model, grid, allocations = operator
-    next, rate, aᶜ, m, velocity = parameters
+    next, rate, aᶜ, m, velocity, reuse... = parameters
     r = model.household.r
     nodes = size(physical, 1)
     state = reshape(scaled, nodes, 4)
@@ -59,7 +59,7 @@ function (equations!::CarbonCoupledEquations)(out, scaled, parameters)
 
     view(physical, :, 1:3) .= view(state, :, 1:3) .* transpose(scale)
     copyto!(ratio, view(state, :, 4))
-    operator(values, view(physical, :, 1:3), ratio, next, rate, aᶜ, m, velocity)
+    operator(values, view(physical, :, 1:3), ratio, next, rate, aᶜ, m, velocity, reuse...)
     values ./= transpose(r .* scale)
 
     beliefs = length(grid.ℓ)
@@ -76,6 +76,22 @@ function (equations!::CarbonCoupledEquations)(out, scaled, parameters)
     nothing
 end
 
+struct CarbonJacobian{J,S,V}
+    differentiate!::J
+    snapshot::S
+    residual::V
+end
+
+"Clear markets once at the base point and reuse allocations at unperturbed nodes."
+function (jacobian!::CarbonJacobian)(matrix, state, parameters)
+    @unpack differentiate!, snapshot, residual = jacobian!
+    equations! = differentiate!.equations!
+    equations!(residual, state, parameters)
+    copyto!(snapshot.values, equations!.physical)
+    copyto!(snapshot.allocations, equations!.operator.allocations)
+    differentiate!(matrix, state, (parameters..., snapshot), residual)
+end
+
 struct CarbonCoupledSolver{E,F,A,V,T}
     equations!::E
     nonlinear::F
@@ -86,9 +102,10 @@ struct CarbonCoupledSolver{E,F,A,V,T}
     upper::V
     tolerance::T
     maxiters::Int
+    verbose::Int
 end
 
-function carboncoupledsolver(model, grid, scale, initial, policy; tolerance=1e-7, maxiters=120)
+function carboncoupledsolver(model, grid, scale, initial, policy; tolerance=1e-7, maxiters=120, verbose::Integer=1)
     T = eltype(initial)
     nodes = size(initial, 1)
     controls = (3nodes + 1):4nodes
@@ -101,7 +118,9 @@ function carboncoupledsolver(model, grid, scale, initial, policy; tolerance=1e-7
     # Each coordinate direction in the valuation stencil has a different residue modulo seven.
     indices = vec(CartesianIndices(size(grid)))
     colours = vec([field + 4mod(index[1] + 2index[2] + 3index[3], 7) for index in indices, field in 1:4])
-    jacobian! = BoundedColouredJacobian(equations!, state, colours, controls, prototype)
+    differentiate! = BoundedColouredJacobian(equations!, state, colours, controls, prototype)
+    snapshot = CarbonAllocationSnapshot(similar(equations!.physical), similar(equations!.operator.allocations))
+    jacobian! = CarbonJacobian(differentiate!, snapshot, similar(state))
 
     lower, upper = fill(T(-Inf), 4nodes), fill(T(Inf), 4nodes)
     lower[1:2nodes] .= 0.
@@ -110,7 +129,7 @@ function carboncoupledsolver(model, grid, scale, initial, policy; tolerance=1e-7
 
     nonlinear = SciMLBase.NonlinearFunction{true}(equations!; jac=jacobian!, jac_prototype=prototype)
     algorithm = NonlinearSolve.BoundedTrustRegion(; autodiff=ADTypes.AutoFiniteDiff(), concrete_jac=true)
-    CarbonCoupledSolver(equations!, nonlinear, algorithm, state, similar(state), lower, upper, tolerance, maxiters)
+    CarbonCoupledSolver(equations!, nonlinear, algorithm, state, similar(state), lower, upper, tolerance, maxiters, Int(verbose))
 end
 
 "Solve the three valuation equations and the levy complementarity together."
@@ -125,7 +144,7 @@ function (solver::CarbonCoupledSolver)(current, ratio, next, rate, aᶜ, m, velo
     copyto!(view(guess, :, 4), ratio)
     parameters = (next, rate, aᶜ, m, velocity)
     problem = SciMLBase.NonlinearProblem(nonlinear, state, parameters; lb=lower, ub=upper)
-    solution = NonlinearSolve.solve(problem, algorithm; abstol=tolerance, reltol=0., maxiters)
+    solution = NonlinearSolve.solve(problem, algorithm; abstol=tolerance, reltol=0., maxiters, show_trace=Val(solver.verbose >= 4))
 
     equations!(residual, solution.u, parameters)
     copyto!(current, view(physical, :, 1:3))
@@ -140,10 +159,10 @@ function (solver::CarbonCoupledSolver)(current, ratio, next, rate, aᶜ, m, velo
 end
 
 "Select a costless equilibrium by continuation in the quadratic implementation cost."
-function solvenoncommitted(government::CostlessGovernment, model, announcement, grid, t, nodes, weights; tolerance=1e-7, relaxation=0.7, verbose=true, kwargs...)
+function solvenoncommitted(government::CostlessGovernment, model, announcement, grid, t, nodes, weights; tolerance=1e-7, relaxation=0.7, verbose::Integer=1, kwargs...)
     previous = solvecarbonpath(carbonsolver, model, announcement, grid, t, nodes, weights, [government.κτ]; tolerance, relaxation, verbose, kwargs...)
     if costlessconverged(previous, tolerance)
-        if verbose
+        if verbose >= 1
             @info "Full departure passes the costless policy checks" gain=maximum(previous.gain) policygap=maximum(previous.policygap)
         end
         return previous
@@ -152,15 +171,16 @@ function solvenoncommitted(government::CostlessGovernment, model, announcement, 
     κ₀ = 0.1 * model.signal.ϵ^2
     C = (model.signal.ϵ / model.signal.σ)^2
     costs = typeof(κ₀)[]
+    pathverbose = verbose >= 2 ? verbose : 0
     for k in 0:9
         κτ = κ₀ / 4^k
         push!(costs, κτ)
         # A small value error is amplified when the regular levy depends on uℓ/κτ.
         accuracy = clamp(κτ * sqrt(tolerance) / (C * previous.scale[3]), 64eps(one(κτ)), tolerance)
-        regular = solvecarbonpath(carboncoupledsolver, implementationcost(model, κτ), announcement, grid, t, nodes, weights, costs, previous; tolerance=accuracy, verbose=false, kwargs...)
+        regular = solvecarbonpath(carboncoupledsolver, implementationcost(model, κτ), announcement, grid, t, nodes, weights, costs, previous; tolerance=accuracy, verbose=pathverbose, kwargs...)
         change = carbonpolicychange(previous, regular)
         previous = regular
-        if verbose
+        if verbose >= 2
             @info "Implementation-cost continuation" κτ change interior=sum(regular.interior)
         end
         if k > 0 && change <= sqrt(tolerance)
@@ -168,11 +188,11 @@ function solvenoncommitted(government::CostlessGovernment, model, announcement, 
         end
     end
 
-    candidate = solvecarbonpath(carboncoupledsolver, model, announcement, grid, t, nodes, weights, vcat(costs, government.κτ), previous; tolerance, verbose=false, kwargs...)
+    candidate = solvecarbonpath(carboncoupledsolver, model, announcement, grid, t, nodes, weights, vcat(costs, government.κτ), previous; tolerance, verbose=pathverbose, kwargs...)
     if !costlessconverged(candidate, tolerance)
         error("The zero-cost endpoint failed the policy checks. Gain $(maximum(candidate.gain)), complementarity $(maximum(candidate.policygap)).")
     end
-    if verbose
+    if verbose >= 1
         @info "Selected costless equilibrium" gain=maximum(candidate.gain) policygap=maximum(candidate.policygap) singular=sum(candidate.interior) change=carbonpolicychange(previous, candidate)
     end
     candidate

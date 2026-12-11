@@ -18,7 +18,7 @@ function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ
 end
 
 "Evaluate a stationary issuance conjecture, without changing the government's policy."
-function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ, grid::AbstractNonCommittedGrid, values::AbstractMatrix; tolerance=1e-8, maxiters=1000, relaxation=0.25, verbose=true) where F
+function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ, grid::AbstractNonCommittedGrid, values::AbstractMatrix; tolerance=1e-8, maxiters=1000, relaxation=0.25, verbose::Integer=1) where F
     T, r = eltype(values), model.household.r
     beliefs, capacities = size(grid)
     allocations = noncommittedallocations(allocation, model, grid, values, aᶜ, aⁿᶜ)
@@ -46,7 +46,7 @@ function evaluatenoncommitted(allocation::F, model::AbstractModel, aᶜ, aⁿᶜ
         LA.mul!(residual, generator, represented)
         residual .+= flows .- r .* represented
         residuals = SA.SVector{3, T}(ntuple(j -> maximum(abs, view(residual, :, j)), 3))
-        if verbose && (iteration == 1 || iteration % 25 == 0 || maximum(residuals) <= tolerance)
+        if verbose >= 3 || (verbose >= 2 && (iteration == 1 || iteration % 25 == 0 || maximum(residuals) <= tolerance))
             @info "Non-committed private valuations" iteration residual=maximum(residuals)
         end
         if maximum(residuals) <= tolerance

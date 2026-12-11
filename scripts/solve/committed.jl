@@ -40,6 +40,7 @@ includet("../../src/utils/saving.jl")
 includet("../../src/utils/arguments.jl")
 
 options = parseparameterarguments(ARGS, calibrationargumentsettings())
+verbose = get(options, :verbose, 1)
 calibration = Calibration(options)
 model = GeneralEquilibriumModel(calibration, EnergyAggregate(calibration), CumulativeClimate(calibration))
 xᶜ₀ = calibration.kᵈ * calibration.initialcleanratio
@@ -53,9 +54,11 @@ end
 ## Solve
 H = 120.
 step = 2
-solution = solvecommitment(parameters, H, step)
+solution = solvecommitment(parameters, H, step; verbose)
 
 ## Diagnostics and save
 diagnostics = commitmentdiagnostics(parameters, solution)
 savecommitment(filename, parameters, solution, diagnostics)
-@info "Saved committed solution" filename horizon=last(solution.time) payoff=solution.payoff diagnostics
+if verbose >= 1
+    @info "Saved committed solution" filename horizon=last(solution.time) payoff=solution.payoff diagnostics
+end

@@ -3,7 +3,7 @@ function solvenoncommitted(model::AbstractModel, aᶜ::F, grid::AbstractNonCommi
     solvenoncommitted(model.government, model, aᶜ, grid, t, terminal; kwargs...)
 end
 
-function solvenoncommitted(government::Government, model::AbstractModel, aᶜ::F, grid::AbstractNonCommittedGrid, t::AbstractVector, terminal::NonCommittedStationarySolution; tolerance=1e-7, maxiters=100, verbose=true) where F
+function solvenoncommitted(government::Government, model::AbstractModel, aᶜ::F, grid::AbstractNonCommittedGrid, t::AbstractVector, terminal::NonCommittedStationarySolution; tolerance=1e-7, maxiters=100, verbose::Integer=1) where F
     if !(terminal.converged)
         error("The non-committed terminal continuation has not converged.")
     end
@@ -53,7 +53,7 @@ function solvenoncommitted(government::Government, model::AbstractModel, aᶜ::F
         gain[k] = max(maximum(gains[1]), maximum(gains[2]), maximum(gains[3]), zero(T))
         upperinvestment[k] = maximum(a -> a.allocation.investment, view(allocations, :, capacities))
         retcodes[k], iterations[k] = solution.retcode, solution.stats.nsteps
-        if verbose && (k == dates - 1 || k == 1 || k % 10 == 0)
+        if verbose >= 3 || (verbose >= 2 && (k == dates - 1 || k == 1 || k % 10 == 0))
             @info "Non-committed backward equilibrium" t=t[k] iterations=iterations[k] residual=maximum(view(residuals, :, k)) gain=gain[k]
         end
         if !(SciMLBase.successful_retcode(solution) && maximum(view(residuals, :, k)) <= tolerance && gain[k] <= tolerance && upperinvestment[k] <= tolerance)
