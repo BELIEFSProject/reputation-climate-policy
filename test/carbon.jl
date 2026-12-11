@@ -221,6 +221,36 @@ end
     @test maximum(abs, current[:, 3] .- 10.) <= 1e-6
 end
 
+@testset "Positive-cost continuation corrects a departure guess" begin
+    c = Calibration(:electricity)
+    model = GeneralEquilibriumModel(c)
+    xᶜ₀, m₀ = c.kᵈ * c.initialcleanratio, c.m₀
+    grid = CarbonGrid(-2.:2.:2., range(xᶜ₀, xᶜ₀ + 0.1; length=3), range(m₀, m₀ + 10.; length=3))
+    nodes = prod(size(grid))
+    scale = SA.SVector(c.cˣ, 0.02, 10.)
+    a = IssuanceMix(0.6 * c.η * c.kᵈ)
+    slope = (c.κτ / (c.ϵ / c.σ)^2) * (0.4 / 0.6)
+    current = repeat(reshape([c.cˣ / 2, 0.02, 10.], 1, 3), nodes, 1)
+    for (node, index) in enumerate(CartesianIndices(size(grid)))
+        current[node, 3] += slope * grid.ℓ[index[1]]
+    end
+    target = vec([index[1] == 2 ? 0.4 : 0. for index in CartesianIndices(size(grid))])
+    next = zeros(nodes, 3)
+    residual = similar(next)
+    rate, velocity = 0.5, zero.(grid.m)
+    evaluate! = carbonoperator(model, grid, current, a)
+    evaluate!(residual, current, target, next, rate, a, grid.m, velocity)
+    next .= -residual ./ rate
+
+    solve! = carboncoupledsolver(model, grid, scale, current, a)
+    ratio = zero(target)
+    view(current, :, 3) .= 10.
+    diagnostics = solve!(current, ratio, next, rate, a, grid.m, velocity)
+    @test maximum(abs, ratio .- target) <= 1e-6
+    @test maximum(diagnostics.residual) <= 1e-7
+    @test diagnostics.gain <= 1e-7
+end
+
 @testset "Electricity reference units and static targets" begin
     for ρᵉ in (1 - 1 / 1.8, 0.75)
         calibration = Calibration(:electricity; ρᵉ)

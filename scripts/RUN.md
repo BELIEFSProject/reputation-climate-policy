@@ -7,28 +7,28 @@ Run from the project root. Use the same calibration and economic overrides throu
 ### Regular problem with positive implementation cost
 
 ```powershell
-julia --project=. --threads=auto scripts/solve/committed.jl --calibration baldwin
-julia --project=. --threads=auto scripts/solve/noncommitted.jl --calibration baldwin
-julia --project=. --threads=auto scripts/solve/nopolicy.jl --calibration baldwin
-julia --project=. --threads=auto scripts/simulations/government.jl --calibration baldwin
-julia --project=. --threads=auto scripts/simulations/reputation.jl --calibration baldwin
-julia --project=. --threads=auto scripts/plotting/committed.jl --calibration baldwin
+julia --project --threads=auto scripts/solve/committed.jl --calibration baldwin --verbose 3
+julia --project --threads=auto scripts/solve/noncommitted.jl --calibration baldwin --verbose 3
+julia --project --threads=auto scripts/solve/nopolicy.jl --calibration baldwin --verbose 3
+julia --project --threads=auto scripts/simulations/government.jl --calibration baldwin --verbose 3
+julia --project --threads=auto scripts/simulations/reputation.jl --calibration baldwin --verbose 3
+julia --project --threads=auto scripts/plotting/committed.jl --calibration baldwin --verbose 3
 ```
 
 ### Zero-cost problem with possible singular control
 
 ```powershell
-julia --project=. --threads=auto scripts/solve/committed.jl --calibration baldwin --implementation-cost 0
-julia --project=. --threads=auto scripts/solve/noncommitted.jl --calibration baldwin --implementation-cost 0
-julia --project=. --threads=auto scripts/solve/nopolicy.jl --calibration baldwin --implementation-cost 0
-julia --project=. --threads=auto scripts/simulations/government.jl --calibration baldwin --implementation-cost 0
-julia --project=. --threads=auto scripts/simulations/reputation.jl --calibration baldwin --implementation-cost 0
-julia --project=. --threads=auto scripts/plotting/committed.jl --calibration baldwin --implementation-cost 0
+julia --project --threads=auto scripts/solve/committed.jl --calibration baldwin --implementation-cost 0
+julia --project --threads=auto scripts/solve/noncommitted.jl --calibration baldwin --implementation-cost 0
+julia --project --threads=auto scripts/solve/nopolicy.jl --calibration baldwin --implementation-cost 0
+julia --project --threads=auto scripts/simulations/government.jl --calibration baldwin --implementation-cost 0
+julia --project --threads=auto scripts/simulations/reputation.jl --calibration baldwin --implementation-cost 0
+julia --project --threads=auto scripts/plotting/committed.jl --calibration baldwin --implementation-cost 0
 ```
 
 The two cases have different parameter hashes. The no-policy file also uses the full calibration hash. Run that step for each case so the comparison finds the matching file.
 
-The zero-cost non-committed solver first checks full departure. If that check fails, it holds the committed announcement fixed, starts at `0.1 * ϵ^2`, and quarters the numerical cost before solving the exact zero-cost policy conditions jointly with the values. The saved diagnostics report the costs used, the policy residual and the number of grid nodes with an interior levy. A zero-cost run can select a boundary policy throughout.
+The zero-cost non-committed solver first checks full departure. If that check fails, it holds the committed announcement fixed and starts at `0.1 * ϵ^2`. It normally quarters the numerical cost and takes smaller steps if a continuation solve fails. Each verified solution supplies the next initial guess. The last stage solves the exact zero-cost policy conditions jointly with the values. The saved diagnostics report the accepted costs, the policy residual and the number of grid nodes with an interior levy. A zero-cost run can select a boundary policy throughout.
 
 ### Trajectory figures
 
@@ -53,14 +53,14 @@ Use a fine enough mesh to resolve the onset of the levy. The Baldwin onset compa
 Use the paths reported by `Saved committed solution` and the two `Saved simulations` messages in place of the placeholders below.
 
 ```powershell
-julia --project=. scripts/plotting/committedpath.jl "data/committed/committed-<hash>.jld2"
-julia --project=. scripts/plotting/reputation.jl "data/simulations/government-noncommitted-<hash>.jld2" "data/simulations/reputation-noncommitted-<hash>.jld2" 2023
+julia --project scripts/plotting/committedpath.jl "data/committed/committed-<hash>.jld2"
+julia --project scripts/plotting/reputation.jl "data/simulations/government-noncommitted-<hash>.jld2" "data/simulations/reputation-noncommitted-<hash>.jld2" 2023
 ```
 
 ## Calibration and units
 
 ```powershell
-julia --project=. --threads=auto scripts/plotting/calibration.jl --calibration baldwin
+julia --project --threads=auto scripts/plotting/calibration.jl --calibration baldwin
 ```
 
 The calibration script plots inherited and stationary private allocations across constant permit supplies, together with the damage schedule. It saves PNG and PDF figures under `figures/calibration`.

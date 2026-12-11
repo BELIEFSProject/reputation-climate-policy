@@ -104,7 +104,7 @@ end
 function carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ, reuse...)
     nodes = length(allocations)
     threads = Threads.nthreads()
-    if threads == 1
+    if threads == 1 || nodes < 4threads
         carbonallocations!(allocations, ratios, model, grid, values, m, aᶜ, 1:nodes, reuse...)
         return nothing
     end
@@ -181,6 +181,25 @@ function carbonoperator(model, grid, initial, policy)
     CarbonOperator(model, grid, allocations, privatesystem, governmentsystem)
 end
 
+struct CarbonTailNeighbours{V,T}
+    capacity::V
+    carbon::V
+    inversecapacity::T
+    inversecarbon::T
+end
+
+@inline function carbonforwardflows(next::AbstractMatrix, current, a, node, rate)
+    @inbounds SA.SVector(rate * next[node, 1], rate * next[node, 2], rate * next[node, 3])
+end
+
+@inline function carbonforwardflows(next::CarbonTailNeighbours, current, a, node, rate)
+    investment = next.inversecapacity * a.low.allocation.investment
+    emissions = next.inversecarbon * issuanceaverage(stage -> stage.allocation.e, a)
+    @inbounds SA.SVector(ntuple(3) do j
+        investment * (next.capacity[node, j] - current[node, j]) + emissions * (next.carbon[node, j] - current[node, j])
+    end)
+end
+
 "Fill flows + rate * next - (r + rate - generator) * current."
 function (operator::CarbonOperator)(residual, current, ratio, next, rate, aᶜ, m, velocity, reuse...)
     @unpack model, grid, allocations, privatesystem, governmentsystem = operator
@@ -196,17 +215,27 @@ function (operator::CarbonOperator)(residual, current, ratio, next, rate, aᶜ, 
         pᶜ = issuanceaverage(stage -> stage.allocation.pᶜ, a)
         profit = issuanceaverage(stage -> collateralprofit(model, stage.allocation), a)
         payoff = issuanceaverage(stage -> governmentpayoff(stage.allocation.welfare, stage.τⁿᶜ, government), a)
-        residual[node, 1] = (pᶜ + rate * next[node, 1]) - residual[node, 1]
-        residual[node, 2] = (profit + rate * next[node, 2]) - residual[node, 2]
-        residual[node, 3] = (payoff + rate * next[node, 3]) - residual[node, 3]
+        forward = carbonforwardflows(next, current, a, node, rate)
+        residual[node, 1] = (pᶜ + forward[1]) - residual[node, 1]
+        residual[node, 2] = (profit + forward[2]) - residual[node, 2]
+        residual[node, 3] = (payoff + forward[3]) - residual[node, 3]
     end
     nothing
 end
 
-function carbondiagnostics(model, grid, allocations, current, ratio, scale, gap, iterations, tolerance)
+carbonupperinvestment(grid, allocations) = maximum(a -> a.low.allocation.investment, view(allocations, :, length(grid.xᶜ), :))
+carbonupperinvestment(grid, allocations, next::AbstractMatrix) = carbonupperinvestment(grid, allocations)
+
+function carbonupperinvestment(grid, allocations, next::CarbonTailNeighbours)
+    if iszero(next.inversecapacity)
+        return carbonupperinvestment(grid, allocations)
+    end
+    zero(next.inversecapacity)
+end
+
+function carbondiagnostics(model, grid, allocations, current, ratio, scale, gap, iterations, tolerance, boundary...)
     gain, policygap, interior = carbonpolicychecks(model, grid, allocations, view(current, :, 3), ratio, scale[3], sqrt(tolerance))
-    investment = maximum(a -> a.low.allocation.investment, view(allocations, :, length(grid.xᶜ), :))
-    checkcarbonlevy(model.government, gain, tolerance)
+    investment = carbonupperinvestment(grid, allocations, boundary...)
     if !(investment <= tolerance)
         error("Investment reaches the upper capacity boundary: $(investment). Increase the capacity domain.")
     end
@@ -252,7 +281,9 @@ function (solver::CarbonPolicySolver)(current, ratio, next, rate, aᶜ, m, veloc
             @info "Carbon valuation iteration" iteration rate residual=gap
         end
         if gap <= tolerance
-            return carbondiagnostics(model, grid, allocations, current, ratio, scale, gaps, iteration, tolerance)
+            diagnostics = carbondiagnostics(model, grid, allocations, current, ratio, scale, gaps, iteration, tolerance)
+            checkcarbonlevy(model.government, diagnostics.gain, tolerance)
+            return diagnostics
         end
 
         LA.ldiv!(privatechange, LA.lu!(privatefactor, privatesystem), privateresidual)
@@ -260,7 +291,12 @@ function (solver::CarbonPolicySolver)(current, ratio, next, rate, aᶜ, m, veloc
         private .+= relaxation .* privatechange
         u .+= relaxation .* governmentchange
     end
-    error("Non-committed valuation failed at issuance $(aᶜ) and implicit rate $(rate). Scaled residual $(gap) after $(maxiters) iterations.")
+    @warn "Non-committed valuation failed at issuance $(aᶜ) and implicit rate $(rate). Scaled residual $(gap) after $(maxiters) iterations."
+
+    gaps = SA.SVector(ntuple(j -> maximum(abs, view(residual, :, j)) / (r * scale[j]), 3))
+    diagnostics = carbondiagnostics(model, grid, allocations, current, ratio, scale, gaps, maxiters, tolerance)
+    
+    return diagnostics
 end
 
 function carboninitial(model, grid, a, nodes, weights)
